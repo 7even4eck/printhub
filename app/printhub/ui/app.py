@@ -1,0 +1,573 @@
+"""Главное окно PrintHub: сетка стеклянных карточек, диалоги, уведомления, автопоиск."""
+import asyncio
+import json
+import logging
+import time
+import urllib.request
+import webbrowser
+from datetime import datetime
+
+import flet as ft
+
+from .. import VERSION, REPO, REPO_URL
+from ..config import Config, PrinterEntry
+from ..creality import CrealityPrinter, probe
+from ..discovery import candidate_networks, scan
+from ..logs import export_logs
+from ..notify import system_notify
+from ..paths import data_dir, is_portable, assets_dir
+from . import theme as T
+from .card import PrinterCard, fmt_time
+
+log = logging.getLogger("printhub.ui")
+
+
+class Slot:
+    """Один принтер: запись в настройках + драйвер + карточка + память о последней печати."""
+
+    def __init__(self, entry: PrinterEntry):
+        self.entry = entry
+        self.driver: CrealityPrinter | None = None
+        self.card: PrinterCard | None = None
+        self.prev_phase = None
+        self.job_done = False        # печать закончилась, ждём «можно снимать»
+        self.done_at = 0.0
+        self.ready_notified = False
+        self.dismissed = False       # пользователь нажал «Деталь снята»
+        self.view = "offline"
+
+
+class PrintHubApp:
+    def __init__(self, page: ft.Page):
+        self.page = page
+        self.cfg = Config.load()
+        self.slots: list[Slot] = []
+        self.last_scan = 0.0
+        self.scanning = False
+        self.file_picker = ft.FilePicker()
+        page.services.append(self.file_picker)
+
+    # ---------- оформление ----------
+    @property
+    def dark(self) -> bool:
+        m = self.cfg.settings.theme
+        if m == "dark":
+            return True
+        if m == "light":
+            return False
+        return self.page.platform_brightness == ft.Brightness.DARK
+
+    @property
+    def pal(self):
+        return T.DARK if self.dark else T.LIGHT
+
+    def build(self):
+        page = self.page
+        page.title = "PrintHub"
+        page.padding = 0
+        page.window.width, page.window.height = 1240, 860
+        page.window.min_width, page.window.min_height = 440, 600
+        page.window.icon = str(assets_dir() / "icon.ico")
+        page.theme = ft.Theme(color_scheme_seed=T.GREEN)
+        page.dark_theme = ft.Theme(color_scheme_seed=T.GREEN)
+        page.on_platform_brightness_change = lambda e: self.restyle()
+        self.restyle(first=True)
+
+    def restyle(self, first=False):
+        p = self.pal
+        page = self.page
+        page.theme_mode = ft.ThemeMode.DARK if self.dark else ft.ThemeMode.LIGHT
+        page.bgcolor = p["ground"]
+
+        def blob(color, size, **pos):
+            return ft.Container(width=size, height=size, border_radius=size,
+                                gradient=ft.RadialGradient(colors=[T.alpha(color, 0.9), T.alpha(color, 0)]), **pos)
+
+        blobs = [blob(p["blobs"][0], 620, left=-180, top=-160), blob(p["blobs"][1], 560, right=-160, bottom=-180),
+                 blob(p["blobs"][2], 380, right=180, top=40)]
+        self.grid = ft.Row(wrap=True, spacing=24, run_spacing=24, alignment=ft.MainAxisAlignment.START)
+        logo = ft.Image(src="logo.png", height=44)
+        btn_style = ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=999), padding=ft.Padding(18, 12, 18, 12))
+        header = ft.Row([
+            logo, ft.Container(expand=True),
+            ft.FilledButton("Добавить принтер", icon=ft.Icons.ADD, on_click=lambda e: self.open_add(), style=btn_style),
+            ft.IconButton(ft.Icons.REFRESH, tooltip="Найти принтеры заново", icon_color=p["text"],
+                          on_click=lambda e: self.page.run_task(self.rediscover, True)),
+            ft.IconButton(ft.Icons.SETTINGS_OUTLINED, tooltip="Настройки", icon_color=p["text"], on_click=lambda e: self.open_settings()),
+            ft.IconButton(ft.Icons.INFO_OUTLINE, tooltip="О приложении", icon_color=p["text"], on_click=lambda e: self.open_about()),
+        ], vertical_alignment=ft.CrossAxisAlignment.CENTER, spacing=6)
+        self.empty = ft.Container(
+            ft.Column([
+                ft.Icon(ft.Icons.PRINT_OUTLINED, size=56, color=p["muted"]),
+                ft.Text("Принтеров пока нет", size=22, weight=ft.FontWeight.W_700, color=p["text"]),
+                ft.Text("PrintHub найдёт принтеры Creality в вашей сети. Принтеры и компьютер должны быть в одной сети.",
+                        size=14, color=p["muted"], text_align=ft.TextAlign.CENTER),
+                ft.FilledButton("Найти принтеры", icon=ft.Icons.SEARCH, on_click=lambda e: self.open_add(), style=btn_style),
+            ], horizontal_alignment=ft.CrossAxisAlignment.CENTER, spacing=12),
+            padding=40, alignment=ft.Alignment.CENTER, visible=False)
+        body = ft.Column([header, self.empty, self.grid], spacing=24, scroll=ft.ScrollMode.AUTO, expand=True)
+        page.controls.clear()
+        page.add(ft.Stack([*blobs, ft.Container(body, padding=ft.Padding(32, 24, 32, 24), expand=True)], expand=True))
+        # пересоздаём карточки под новую тему
+        for slot in self.slots:
+            self._make_card(slot)
+        self.refresh_grid()
+
+    def _make_card(self, slot: Slot):
+        slot.card = PrinterCard(slot.entry, self.pal, self.open_printer, self.open_rename, self.cfg.settings)
+        if slot.driver and slot.driver.state:
+            slot.card.apply(slot.driver.state, slot.view, self.cfg.settings.ready_temp, time.time())
+            slot.card.draw(time.time())
+        else:
+            slot.card.set_entry_texts()
+
+    def refresh_grid(self):
+        self.grid.controls = [s.card.root for s in self.slots if s.card]
+        self.empty.visible = not self.slots
+        self.page.update()
+
+    # ---------- принтеры ----------
+    def start(self):
+        for entry in self.cfg.printers:
+            self._add_slot(entry, save=False)
+        self.refresh_grid()
+        self.page.run_task(self.anim_loop)
+        self.page.run_task(self.watch_loop)
+
+    def _add_slot(self, entry: PrinterEntry, save=True):
+        slot = Slot(entry)
+        slot.driver = CrealityPrinter(entry.ip, on_change=lambda st, s=slot: self.on_state(s, st))
+        self._make_card(slot)
+        self.slots.append(slot)
+        slot.driver.start()
+        if save:
+            if not self.cfg.find(entry.hostname):
+                self.cfg.printers.append(entry)
+            self.cfg.save()
+        return slot
+
+    def view_for(self, slot: Slot, st) -> str:
+        ph = st.phase
+        now = time.time()
+        if ph in ("prepare", "printing"):
+            slot.job_done, slot.ready_notified, slot.dismissed = False, False, False
+        if slot.prev_phase in ("printing", "prepare") and ph in ("finished", "idle") and not slot.job_done:
+            if ph == "finished" or st.progress >= 0.99 or slot.prev_phase == "printing":
+                slot.job_done, slot.done_at = True, now
+        elif ph == "finished" and not slot.job_done and not slot.dismissed:
+            # приложение запустили, когда печать уже закончилась — сразу показываем остывание/«можно снимать»
+            slot.job_done, slot.done_at, slot.ready_notified = True, now - 10, True
+        mapping = {"prepare": "heat", "printing": "print", "paused": "pause", "stopping": "stopping",
+                   "offline": "offline", "error": "error"}
+        if ph in mapping:
+            return mapping[ph]
+        if slot.job_done:
+            if now - slot.done_at < 4:
+                return "done"
+            if st.bed > self.cfg.settings.ready_temp + 0.5 or st.nozzle > 60:
+                return "cool"
+            return "ready"
+        return "idle"
+
+    def on_state(self, slot: Slot, st):
+        view = self.view_for(slot, st)
+        prev_view = slot.view
+        self._notify_transitions(slot, prev_view, view, st)
+        slot.view, slot.prev_phase = view, st.phase
+        if st.hostname and st.model and not slot.entry.model:
+            slot.entry.model = st.model
+            self.cfg.save()
+        if slot.card:
+            slot.card.apply(st, view, self.cfg.settings.ready_temp, time.time())
+            slot.card.draw(time.time())
+            try:
+                slot.card.root.update()
+            except Exception:
+                pass
+
+    def _notify_transitions(self, slot, old, new, st):
+        if old == new:
+            return
+        s, name = self.cfg.settings, slot.entry.title
+        msg = None
+        if new == "done" and s.notify_finished:
+            msg = (f"{name}: печать завершена", f"{st.file} · {fmt_time(st.job_s)}" if st.job_s else st.file)
+        elif new == "ready" and old in ("cool", "done") and s.notify_ready and not slot.ready_notified:
+            slot.ready_notified = True
+            msg = (f"{name}: можно снимать", f"Стол остыл до {round(st.bed)}°")
+        elif new == "pause" and old in ("print", "heat") and s.notify_paused:
+            msg = (f"{name}: пауза", "Печать приостановлена — возможно, кончился пластик")
+        elif new == "error" and s.notify_error:
+            msg = (f"{name}: ошибка", f"Код ошибки {st.error}. Проверьте принтер.")
+        elif new == "offline" and old not in ("offline",) and s.notify_offline:
+            msg = (f"{name}: нет связи", "Принтер пропал из сети")
+        if msg:
+            log.info("Уведомление: %s — %s", *msg)
+            system_notify(msg[0], msg[1], sound=s.notify_sound, icon_path=str(assets_dir() / "icon.png"))
+            self.toast(f"{msg[0]}. {msg[1]}")
+
+    def toast(self, text: str):
+        p = self.pal
+        try:
+            self.page.show_dialog(ft.SnackBar(ft.Text(text, color=p["text"]), bgcolor=p["sheet"],
+                                              behavior=ft.SnackBarBehavior.FLOATING, duration=6000))
+        except Exception:
+            pass
+
+    async def anim_loop(self):
+        while True:
+            now = time.time()
+            for slot in self.slots:
+                c = slot.card
+                if c and c.animated and c.state is not None:
+                    # этап «готово» сам переходит в «остывание» по таймеру
+                    if slot.view == "done" and now - slot.done_at >= 4 and slot.driver:
+                        self.on_state(slot, slot.driver.state)
+                        continue
+                    c.draw(now)
+                    try:
+                        c.canvas.update()
+                    except Exception:
+                        pass
+            await asyncio.sleep(1 / 15)
+
+    async def watch_loop(self):
+        """Следит за пропавшими принтерами и ищет их по имени, если сменился IP."""
+        while True:
+            await asyncio.sleep(15)
+            lost = [s for s in self.slots if s.driver and not s.driver.state.online and s.driver.fail_count >= 2]
+            if lost and time.time() - self.last_scan > 90:
+                await self.rediscover(False)
+
+    async def rediscover(self, manual: bool):
+        if self.scanning:
+            return []
+        self.scanning, self.last_scan = True, time.time()
+        if manual:
+            self.toast("Ищу принтеры в сети…")
+        try:
+            nets = candidate_networks([s.entry.ip for s in self.slots], self.cfg.settings.subnets)
+            found = await scan(nets)
+        finally:
+            self.scanning = False
+        changed = 0
+        for f in found:
+            slot = next((s for s in self.slots if s.entry.hostname == f["hostname"]), None)
+            if slot and slot.entry.ip != f["ip"]:
+                slot.entry.ip = f["ip"]
+                slot.driver.set_ip(f["ip"])
+                changed += 1
+        if changed:
+            self.cfg.save()
+            self.toast(f"Обновлены адреса принтеров: {changed}")
+        elif manual:
+            self.toast(f"Найдено принтеров в сети: {len(found)}")
+        return found
+
+    # ---------- диалоги ----------
+    def _dialog(self, title, content, actions):
+        p = self.pal
+        return ft.AlertDialog(title=ft.Text(title, weight=ft.FontWeight.W_700), content=content, actions=actions,
+                              bgcolor=p["glass_solid"], shape=ft.RoundedRectangleBorder(radius=24))
+
+    def close(self):
+        try:
+            self.page.pop_dialog()
+        except Exception:
+            pass
+
+    def open_rename(self, card: PrinterCard):
+        e = card.entry
+        name = ft.TextField(label="Имя", value=e.name, hint_text="Например, Большой K1 Max", autofocus=True)
+        place = ft.TextField(label="Где стоит", value=e.place, hint_text="Например, Мастерская, стол у окна")
+
+        def save(_):
+            e.name, e.place = name.value.strip(), place.value.strip()
+            self.cfg.save()
+            card.set_entry_texts()
+            card.root.update()
+            self.close()
+
+        self.page.show_dialog(self._dialog("Имя и место принтера", ft.Column([
+            name, place, ft.Text(f"В сети: {e.hostname} · {e.ip}", size=12, color=self.pal["muted"])], tight=True, spacing=12, width=380),
+            [ft.TextButton("Отмена", on_click=lambda _: self.close()), ft.FilledButton("Сохранить", on_click=save)]))
+
+    def open_printer(self, card: PrinterCard):
+        slot = next(s for s in self.slots if s.card is card)
+        d, p = slot.driver, self.pal
+        st = d.state
+        files_list = ft.ListView(height=220, spacing=4)
+        busy = ft.ProgressRing(width=18, height=18, visible=False)
+        info = ft.Text(size=13, color=p["muted"])
+
+        async def act(coro, ok_text):
+            try:
+                await coro
+                self.toast(ok_text)
+            except Exception as ex:
+                log.exception("Команда не выполнена")
+                self.toast(f"Не получилось: {ex}")
+
+        def confirm(title, text, on_yes):
+            def yes(_):
+                self.close()
+                on_yes()
+            self.page.show_dialog(self._dialog(title, ft.Text(text, width=360),
+                                               [ft.TextButton("Отмена", on_click=lambda _: self.close()),
+                                                ft.FilledButton("Да", on_click=yes)]))
+
+        async def load_files(_=None):
+            busy.visible = True
+            files_list.controls = [ft.Text("Загружаю список…", color=p["muted"])]
+            self.page.update()
+            try:
+                files = await d.refresh_files()
+            except Exception as ex:
+                files = []
+                info.value = f"Не получилось: {ex}"
+            busy.visible = False
+            files_list.controls = [
+                ft.Container(ft.Row([
+                    ft.Column([ft.Text(f["name"], size=13, weight=ft.FontWeight.W_600, no_wrap=True, overflow=ft.TextOverflow.ELLIPSIS),
+                               ft.Text(f"{f['size'] / 1e6:.1f} МБ" + (f" · слой {f['layer_h']:.2f}" if f.get("layer_h") else ""),
+                                       size=11, color=p["muted"])], spacing=0, expand=True),
+                    ft.IconButton(ft.Icons.PLAY_ARROW_ROUNDED, tooltip="Напечатать", icon_color=T.GREEN,
+                                  on_click=lambda _, n=f["name"]: confirm(
+                                      "Начать печать?", f"«{n}» на принтере {slot.entry.title}. Стол свободен?",
+                                      lambda: self.page.run_task(act, d.start_print(n), "Печать запущена"))),
+                ]), padding=ft.Padding(10, 4, 4, 4), border_radius=12, bgcolor=p["pill"])
+                for f in files] or [ft.Text("Файлов нет", color=p["muted"])]
+            self.page.update()
+
+        async def upload(_):
+            files = await self.file_picker.pick_files(dialog_title="Выберите G-code", allowed_extensions=["gcode"])
+            if not files:
+                return
+            path = files[0].path
+            busy.visible, info.value = True, f"Загружаю {files[0].name}…"
+            self.page.update()
+            try:
+                name = await d.upload(path)
+                info.value = f"Файл загружен: {name}"
+                busy.visible = False
+                self.page.update()
+                confirm("Начать печать?", f"Файл «{name}» загружен на {slot.entry.title}. Начать печать сейчас? Стол свободен?",
+                        lambda: self.page.run_task(act, d.start_print(name), "Печать запущена"))
+            except Exception as ex:
+                log.exception("Загрузка не удалась")
+                busy.visible, info.value = False, f"Загрузка не удалась: {ex}"
+                self.page.update()
+
+        controls = []
+        if st.phase in ("printing", "prepare"):
+            controls.append(ft.FilledButton("Пауза", icon=ft.Icons.PAUSE, on_click=lambda _: self.page.run_task(act, d.pause(), "Пауза отправлена")))
+        if st.phase == "paused":
+            controls.append(ft.FilledButton("Продолжить", icon=ft.Icons.PLAY_ARROW, on_click=lambda _: self.page.run_task(act, d.resume(), "Продолжаем")))
+        if st.phase in ("printing", "prepare", "paused"):
+            controls.append(ft.OutlinedButton("Стоп", icon=ft.Icons.STOP, on_click=lambda _: confirm(
+                "Остановить печать?", "Печать будет прервана, продолжить её будет нельзя.",
+                lambda: self.page.run_task(act, d.stop(), "Стоп отправлен"))))
+        light = ft.Switch(label="Подсветка", value=st.light == 1, disabled=st.light < 0,
+                          on_change=lambda e: self.page.run_task(act, d.set_light(e.control.value), "Готово"))
+        if slot.job_done and slot.view in ("ready", "cool"):
+            def dismiss(_):
+                slot.job_done, slot.dismissed = False, True
+                self.on_state(slot, d.state)
+                self.close()
+            controls.append(ft.TextButton("Деталь снята", icon=ft.Icons.CHECK, on_click=dismiss))
+
+        head = ft.Column([
+            ft.Text(f"{card.place_txt.value}", size=13, color=p["muted"]),
+            ft.Text(f"{card.status_txt.value} · {card.pct_txt.value}", size=20, weight=ft.FontWeight.W_700),
+            ft.Text(f"Сопло {card.noz_txt.value}   Стол {card.bed_txt.value}", size=14),
+            ft.Text(st.file or "", size=13, color=p["muted"], no_wrap=True, overflow=ft.TextOverflow.ELLIPSIS),
+        ], spacing=4)
+        content = ft.Column([
+            head, ft.Row(controls + [light], wrap=True, spacing=8),
+            ft.Divider(),
+            ft.Row([ft.Text("Файлы на принтере", weight=ft.FontWeight.W_600), busy, ft.Container(expand=True),
+                    ft.TextButton("Обновить", icon=ft.Icons.REFRESH, on_click=lambda _: self.page.run_task(load_files))]),
+            files_list,
+            ft.FilledButton("Загрузить файл и напечатать", icon=ft.Icons.UPLOAD_FILE, on_click=upload),
+            info,
+        ], tight=True, spacing=10, width=460, scroll=ft.ScrollMode.AUTO)
+        self.page.show_dialog(self._dialog(slot.entry.title, content, [
+            ft.TextButton("Удалить из списка", on_click=lambda _: confirm(
+                "Убрать принтер?", "Принтер исчезнет из PrintHub (сам принтер не изменится). Вернуть можно через «Добавить принтер».",
+                lambda: self.remove_slot(slot))),
+            ft.TextButton("Закрыть", on_click=lambda _: self.close())]))
+        if st.online:
+            self.page.run_task(load_files)
+
+    def remove_slot(self, slot):
+        self.page.run_task(slot.driver.close)
+        self.slots.remove(slot)
+        self.cfg.printers = [p for p in self.cfg.printers if p.hostname != slot.entry.hostname]
+        self.cfg.save()
+        self.close()
+        self.refresh_grid()
+
+    def open_add(self):
+        p = self.pal
+        results = ft.Column(spacing=6)
+        bar = ft.ProgressBar(value=0, color=T.GREEN)
+        status = ft.Text("Ищу принтеры Creality в сети…", size=13, color=p["muted"])
+        ip_field = ft.TextField(label="Или добавить по IP", hint_text="192.168.68.107", expand=True)
+
+        def add(item):
+            if self.cfg.find(item["hostname"]):
+                self.toast("Этот принтер уже добавлен")
+                return
+            self._add_slot(PrinterEntry(hostname=item["hostname"] or item["ip"], ip=item["ip"], model=item.get("model", "")))
+            self.refresh_grid()
+            self.toast(f"Добавлен: {item['hostname']}")
+            item["_btn"].disabled, item["_btn"].content = True, "Добавлен"
+            self.page.update()
+
+        def row(item):
+            btn = ft.FilledButton("Добавить", on_click=lambda _: add(item))
+            item["_btn"] = btn
+            if self.cfg.find(item["hostname"]):
+                btn.disabled, btn.content = True, "Уже есть"
+            return ft.Container(ft.Row([
+                ft.Icon(ft.Icons.PRINT, color=T.GREEN),
+                ft.Column([ft.Text(item["hostname"] or "Creality", weight=ft.FontWeight.W_600),
+                           ft.Text(f"{item.get('model', '')} · {item['ip']}", size=12, color=p["muted"])], spacing=0, expand=True),
+                btn]), padding=10, border_radius=14, bgcolor=p["pill"])
+
+        async def run_scan():
+            nets = candidate_networks([s.entry.ip for s in self.slots], self.cfg.settings.subnets)
+            status.value = "Ищу в сетях: " + ", ".join(map(str, nets))
+            self.page.update()
+
+            def prog(k):
+                bar.value = k
+                try:
+                    bar.update()
+                except Exception:
+                    pass
+            found = await scan(nets, progress=prog)
+            bar.value = 1
+            results.controls = [row(f) for f in found] or [ft.Text(
+                "Не нашёл. Принтер в другой сети? Введите его IP ниже (на экране принтера: Настройки → Сеть).", size=13, color=p["muted"])]
+            status.value = f"Найдено: {len(found)}"
+            self.page.update()
+
+        async def add_ip(_):
+            ip = (ip_field.value or "").strip()
+            if not ip:
+                return
+            status.value = f"Проверяю {ip}…"
+            self.page.update()
+            info = await probe(ip, 4)
+            if not info:
+                status.value = f"По адресу {ip} принтер Creality не отвечает"
+                self.page.update()
+                return
+            item = {"ip": ip, "hostname": info[0], "model": info[1]}
+            results.controls.insert(0, row(item))
+            # запомним сеть, чтобы потом находить принтер при смене IP
+            net = ".".join(ip.split(".")[:3]) + ".0/24"
+            if net not in self.cfg.settings.subnets:
+                self.cfg.settings.subnets.append(net)
+                self.cfg.save()
+            status.value = f"Найден {info[0]}"
+            self.page.update()
+
+        self.page.show_dialog(self._dialog("Добавить принтер", ft.Column([
+            status, bar, results, ft.Row([ip_field, ft.FilledButton("Проверить", on_click=add_ip)])],
+            tight=True, spacing=12, width=480, scroll=ft.ScrollMode.AUTO),
+            [ft.TextButton("Готово", on_click=lambda _: self.close())]))
+        self.page.run_task(run_scan)
+
+    def open_settings(self):
+        s, p = self.cfg.settings, self.pal
+        theme = ft.Dropdown(label="Тема", value=s.theme, width=220, options=[
+            ft.DropdownOption(key="system", text="Как в Windows"), ft.DropdownOption(key="light", text="Светлая"),
+            ft.DropdownOption(key="dark", text="Тёмная")])
+        glass = ft.Switch(label="Эффект стекла", value=s.glass)
+        anim = ft.Switch(label="Анимации", value=s.animations)
+        ready = ft.TextField(label="«Можно снимать», когда стол остыл до, °C", value=str(s.ready_temp), width=320)
+        nf = [("notify_finished", "Печать завершена"), ("notify_ready", "Можно снимать"), ("notify_paused", "Пауза"),
+              ("notify_error", "Ошибка"), ("notify_offline", "Принтер пропал из сети"), ("notify_sound", "Звук уведомлений")]
+        boxes = {k: ft.Checkbox(label=t, value=getattr(s, k)) for k, t in nf}
+        subnets = ft.TextField(label="Дополнительные сети для поиска (через запятую)", value=", ".join(s.subnets),
+                               hint_text="192.168.68.0/24")
+
+        def save(_):
+            s.theme, s.glass, s.animations = theme.value, glass.value, anim.value
+            try:
+                s.ready_temp = max(20, min(80, int(ready.value)))
+            except ValueError:
+                pass
+            for k, b in boxes.items():
+                setattr(s, k, b.value)
+            s.subnets = [x.strip() for x in (subnets.value or "").split(",") if x.strip()]
+            self.cfg.save()
+            self.close()
+            self.restyle()
+
+        self.page.show_dialog(self._dialog("Настройки", ft.Column([
+            ft.Text("Оформление", weight=ft.FontWeight.W_600), theme, glass, anim,
+            ft.Text("Печать", weight=ft.FontWeight.W_600), ready,
+            ft.Text("Уведомления", weight=ft.FontWeight.W_600), *boxes.values(),
+            ft.Text("Сеть", weight=ft.FontWeight.W_600), subnets,
+        ], tight=True, spacing=10, width=440, scroll=ft.ScrollMode.AUTO, height=520),
+            [ft.TextButton("Отмена", on_click=lambda _: self.close()), ft.FilledButton("Сохранить", on_click=save)]))
+
+    def open_about(self):
+        p = self.pal
+        upd = ft.Text("", size=13, color=p["muted"])
+        anon = ft.Checkbox(label="Скрыть личные данные (IP, MAC, имена принтеров и файлов)", value=True)
+
+        async def check_updates(_):
+            upd.value = "Проверяю…"
+            self.page.update()
+
+            def get():
+                req = urllib.request.Request(f"https://api.github.com/repos/{REPO}/releases/latest",
+                                             headers={"Accept": "application/vnd.github+json", "User-Agent": "PrintHub"})
+                with urllib.request.urlopen(req, timeout=10) as r:
+                    return json.loads(r.read())
+            try:
+                rel = await asyncio.to_thread(get)
+                tag = str(rel.get("tag_name", "")).lstrip("v")
+                upd.value = f"Есть новая версия {tag}! Откройте страницу проекта → Releases." if tag and tag != VERSION \
+                    else "У вас последняя версия."
+            except Exception as ex:
+                upd.value = "Пока нет опубликованных версий на GitHub." if "404" in str(ex) else f"Не удалось проверить: {ex}"
+            self.page.update()
+
+        async def save_logs(_):
+            name = f"PrintHub_logs_{datetime.now():%Y%m%d_%H%M}.zip"
+            path = await self.file_picker.save_file(dialog_title="Сохранить логи", file_name=name, allowed_extensions=["zip"])
+            if not path:
+                return
+            if not path.lower().endswith(".zip"):
+                path += ".zip"
+            try:
+                export_logs(path, self.cfg, anon.value)
+                self.toast(f"Логи сохранены: {path}")
+            except Exception as ex:
+                log.exception("Не удалось сохранить логи")
+                self.toast(f"Не удалось сохранить логи: {ex}")
+
+        self.page.show_dialog(self._dialog("О приложении", ft.Column([
+            ft.Image(src="logo.png", height=60),
+            ft.Text(f"Версия {VERSION}" + (" · портативная" if is_portable() else ""), size=16, weight=ft.FontWeight.W_600),
+            ft.Text(f"Настройки и логи: {data_dir()}", size=12, color=p["muted"], selectable=True),
+            ft.Text("Авторы: 7even4eck и Claude (Anthropic). Лицензия MIT.", size=13),
+            ft.Row([ft.OutlinedButton("Страница на GitHub", icon=ft.Icons.OPEN_IN_NEW, on_click=lambda _: webbrowser.open(REPO_URL)),
+                    ft.OutlinedButton("Проверить обновления", icon=ft.Icons.SYSTEM_UPDATE, on_click=check_updates)], wrap=True),
+            upd, ft.Divider(),
+            ft.Text("Отчёт об ошибке", weight=ft.FontWeight.W_600),
+            ft.Text("Сохраните логи в ZIP и пришлите их разработчику или приложите к Issue на GitHub.", size=13, color=p["muted"]),
+            anon, ft.FilledButton("Сохранить логи", icon=ft.Icons.SAVE_ALT, on_click=save_logs),
+        ], tight=True, spacing=10, width=460),
+            [ft.TextButton("Закрыть", on_click=lambda _: self.close())]))
+
+
+async def main(page: ft.Page):
+    app = PrintHubApp(page)
+    app.build()
+    app.start()
