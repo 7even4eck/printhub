@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <!-- Иконка приложения: хотенд с буквами PH -->
+  <rect x="0" y="0" width="256" height="256" rx="56" fill="#F0FDF4"/>
+  <rect x="78" y="22" width="100" height="10" rx="5" fill="#9CA3AF"/>
+  <rect x="78" y="40" width="100" height="10" rx="5" fill="#9CA3AF"/>
+  <rect x="116" y="50" width="24" height="20" fill="#6B7280"/>
+  <rect x="36" y="68" width="184" height="104" rx="22" fill="#16A34A"/>
+  <text x="128" y="146" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-weight="bold" font-size="68" letter-spacing="-4" fill="#FFFFFF">PH</text>
+  <path d="M104 172 H152 L140 200 H116 Z" fill="#15803D"/>
+  <path d="M128 208 C122 216 121 224 128 230 C135 224 134 216 128 208 Z" fill="#22C55E"/>
+</svg>
