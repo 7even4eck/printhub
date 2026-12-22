@@ -1,18 +1,19 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="622" height="224" viewBox="0 0 622 224">
-  <!-- PrintHub: хотенд печатает линию — она обошла слово Print полный круг и пошла на второй, внутренний -->
-  <g transform="translate(14,4)">
-    <text x="28" y="140" font-family="DejaVu Sans, Arial, sans-serif" font-weight="bold" font-size="104" letter-spacing="-6" fill="#1F2937">Print</text>
-    <path d="M459 190 V203 Q459 210 452 210 H14 Q0 210 0 196 V20 Q0 6 14 6 H292 Q306 6 306 20 V190 Q306 198 298 198 H26 Q12 198 12 184 V32 Q12 18 26 18 H160"
+<svg xmlns="http://www.w3.org/2000/svg" width="652" height="250" viewBox="0 0 652 250">
+  <!-- PrintHub: хотенд печатает линию — она обошла весь логотип полный круг и пошла на второй, внешний -->
+  <g transform="translate(10,4)">
+    <path d="M459 210 V217 Q459 224 452 224 H26 Q12 224 12 210 V32 Q12 18 26 18 H606 Q620 18 620 32 V210 Q620 224 606 224 H486 Q472 224 472 236 Q472 236 466 236 H14 Q0 236 0 222 V20 Q0 6 14 6 H300"
           stroke="#22C55E" stroke-width="7" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
-    <g transform="translate(-4,0)">
-      <path d="M463 -4 V20" stroke="#22C55E" stroke-width="10" stroke-linecap="round"/>
-      <rect x="393" y="18" width="140" height="8" rx="4" fill="#9CA3AF"/>
-      <rect x="393" y="31" width="140" height="8" rx="4" fill="#9CA3AF"/>
-      <rect x="393" y="44" width="140" height="8" rx="4" fill="#9CA3AF"/>
-      <rect x="452" y="52" width="22" height="8" fill="#6B7280"/>
-      <rect x="323" y="60" width="280" height="98" rx="18" fill="#16A34A"/>
-      <text x="463" y="132" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-weight="bold" font-size="72" letter-spacing="-4" fill="#FFFFFF">Hub</text>
-      <path d="M437 158 H489 L473 186 H453 Z" fill="#15803D"/>
+    <g transform="translate(0,20)">
+      <text x="28" y="140" font-family="DejaVu Sans, Arial, sans-serif" font-weight="bold" font-size="104" letter-spacing="-6" fill="#1F2937">Print</text>
+      <g transform="translate(-4,0)">
+        <rect x="393" y="18" width="140" height="8" rx="4" fill="#9CA3AF"/>
+        <rect x="393" y="31" width="140" height="8" rx="4" fill="#9CA3AF"/>
+        <rect x="393" y="44" width="140" height="8" rx="4" fill="#9CA3AF"/>
+        <rect x="452" y="52" width="22" height="8" fill="#6B7280"/>
+        <rect x="323" y="60" width="280" height="98" rx="18" fill="#16A34A"/>
+        <text x="463" y="132" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-weight="bold" font-size="72" letter-spacing="-4" fill="#FFFFFF">Hub</text>
+        <path d="M437 158 H489 L473 186 H453 Z" fill="#15803D"/>
+      </g>
     </g>
   </g>
 </svg>
