@@ -11,6 +11,7 @@ import flet as ft
 
 from .. import VERSION, REPO, REPO_URL
 from ..config import Config, PrinterEntry
+from .. import creality
 from ..creality import CrealityPrinter, probe
 from ..discovery import candidate_networks, scan
 from ..logs import export_logs
@@ -459,9 +460,9 @@ class PrintHubApp:
                 return
             status.value = f"Проверяю {ip}…"
             self.page.update()
-            info = await probe(ip, 4)
+            info = await probe(ip, 6)
             if not info:
-                status.value = f"По адресу {ip} принтер Creality не отвечает"
+                status.value = f"По адресу {ip} принтер Creality не отвечает ({creality.last_probe_error})"
                 self.page.update()
                 return
             item = {"ip": ip, "hostname": info[0], "model": info[1]}

@@ -114,8 +114,8 @@ class CrealityPrinter:
         delay = 2
         while not self._stop:
             try:
-                async with websockets.connect(f"ws://{self.ip}:9999", open_timeout=6, proxy=None,
-                                              ping_interval=None, close_timeout=2, max_size=8 * 1024 * 1024) as ws:
+                async with _ws_connect(f"ws://{self.ip}:9999", open_timeout=6,
+                                       ping_interval=None, close_timeout=2, max_size=8 * 1024 * 1024) as ws:
                     self._ws = ws
                     self.fail_count = 0
                     delay = 2
@@ -126,7 +126,7 @@ class CrealityPrinter:
                 break
             except Exception as e:
                 self.fail_count += 1
-                log.debug("%s: нет связи (%s: %s)", self.ip, type(e).__name__, e)
+                log.info("%s: нет связи (%s: %s)", self.ip, type(e).__name__, e)
             self._ws = None
             if self.state.online:
                 self.state.online = False
@@ -268,10 +268,24 @@ class CrealityPrinter:
         return name
 
 
-async def probe(ip: str, timeout: float = 3.0):
-    """Быстро спрашивает принтер по адресу: возвращает (hostname, model) или None."""
+last_probe_error = ""
+
+
+def _ws_connect(url, **kw):
+    """websockets.connect без системного прокси; на старых версиях библиотеки — без параметра proxy."""
     try:
-        async with websockets.connect(f"ws://{ip}:9999", open_timeout=timeout, proxy=None, ping_interval=None, close_timeout=1) as ws:
+        return websockets.connect(url, proxy=None, **kw)
+    except TypeError:
+        return websockets.connect(url, **kw)
+
+
+async def probe(ip: str, timeout: float = 5.0):
+    """Быстро спрашивает принтер по адресу: возвращает (hostname, model) или None.
+    Причина неудачи — в creality.last_probe_error (показывается в окне «Добавить принтер» и пишется в лог)."""
+    global last_probe_error
+    last_probe_error = ""
+    try:
+        async with _ws_connect(f"ws://{ip}:9999", open_timeout=timeout, ping_interval=None, close_timeout=1) as ws:
             end = time.time() + timeout
             while time.time() < end:
                 msg = await asyncio.wait_for(ws.recv(), max(0.1, end - time.time()))
@@ -280,7 +294,9 @@ async def probe(ip: str, timeout: float = 3.0):
                 except (ValueError, TypeError):
                     continue
                 if isinstance(d, dict) and ("hostname" in d or "model" in d):
-                    return d.get("hostname", ""), d.get("model", "")
-    except Exception:
-        return None
+                    return d.get("hostname", "") or ip, d.get("model", "")
+            last_probe_error = "принтер ответил, но не прислал своё имя"
+    except Exception as e:
+        last_probe_error = f"{type(e).__name__}: {e}"
+    log.warning("Проверка %s не удалась: %s", ip, last_probe_error)
     return None
