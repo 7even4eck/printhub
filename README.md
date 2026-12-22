@@ -44,6 +44,13 @@ Python + [Flet](https://flet.dev) (интерфейс на Flutter). Работ�
 
 - [Протокол Creality (K1 / K1C / K1 Max / Ender-3 V3 KE)](docs/creality-protocol.md) — всё, что выяснили на практике: команды, коды состояний, различия моделей.
 
+## Авторы
+
+- **[7even4eck](https://github.com/7even4eck)** — идея, проверка на реальных принтерах, решения по функциям и оформлению
+- **Claude (Anthropic)** — код, разбор протоколов, документация, логотип
+
+Проект делается в паре человек + ИИ: человек задаёт направление и тестирует на железе, Claude пишет код.
+
 ## Благодарности
 
 Протоколы разбирались с опорой на открытые проекты:
@@ -65,5 +72,7 @@ Python + [Flet](https://flet.dev) (интерфейс на Flutter). Работ�
 > ⚠️ Work in progress. **Stage 0** (verified LAN control of Creality K1C, K1 Max and Ender-3 V3 KE on stock firmware) is done — see [`tools/`](tools). The desktop app (Python + Flet) is being built.
 
 - [Creality protocol notes](docs/creality-protocol.md) — WebSocket on port 9999, HTTP upload, state codes, per-model quirks, all verified on real hardware.
+
+Built by [7even4eck](https://github.com/7even4eck) together with Claude (Anthropic): the human drives and tests on real hardware, Claude writes the code.
 
 Contributions and test reports for other printers are welcome — open an Issue or a Pull Request.
