@@ -1,0 +1,14 @@
+# Личные данные — никогда не выгружаются в репозиторий
+config.json
+printers.json
+last_ip*.txt
+*_result_*.txt
+*_raw_*.txt
+scan*_result.txt
+diag_*.txt
+# Python
+__pycache__/
+*.pyc
+.venv/
+build/
+dist/
