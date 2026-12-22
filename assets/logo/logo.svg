@@ -1,7 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="652" height="250" viewBox="0 0 652 250">
-  <!-- PrintHub: хотенд печатает линию — она обошла весь логотип полный круг и пошла на второй, внешний -->
-  <g transform="translate(10,4)">
-    <path d="M459 210 V217 Q459 224 452 224 H26 Q12 224 12 210 V32 Q12 18 26 18 H606 Q620 18 620 32 V210 Q620 224 606 224 H486 Q472 224 472 236 Q472 236 466 236 H14 Q0 236 0 222 V20 Q0 6 14 6 H300"
+<svg xmlns="http://www.w3.org/2000/svg" width="628" height="226" viewBox="0 0 628 226">
+  <!-- PrintHub: хотенд печатает линию — она обошла весь логотип один круг и почти замкнула его -->
+  <g transform="translate(-2,-8)">
+    <path d="M459 210 V217 Q459 224 452 224 H26 Q12 224 12 210 V32 Q12 18 26 18 H606 Q620 18 620 32 V210 Q620 224 606 224 H480"
           stroke="#22C55E" stroke-width="7" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
     <g transform="translate(0,20)">
       <text x="28" y="140" font-family="DejaVu Sans, Arial, sans-serif" font-weight="bold" font-size="104" letter-spacing="-6" fill="#1F2937">Print</text>
