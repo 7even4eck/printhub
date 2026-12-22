@@ -1,10 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="612" height="224" viewBox="0 0 612 224">
-  <!-- PrintHub: хотенд «печатает» линию, которая обходит слово Print по периметру, как юбка вокруг детали -->
+<svg xmlns="http://www.w3.org/2000/svg" width="622" height="224" viewBox="0 0 622 224">
+  <!-- PrintHub: хотенд печатает линию — она обошла слово Print полный круг и пошла на второй, внутренний -->
   <g transform="translate(14,4)">
-    <text x="20" y="140" font-family="DejaVu Sans, Arial, sans-serif" font-weight="bold" font-size="104" letter-spacing="-6" fill="#1F2937">Print</text>
-    <path d="M449 190 V196 Q449 204 441 204 H18 Q4 204 4 190 V28 Q4 14 18 14 H352"
-          stroke="#22C55E" stroke-width="8" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
-    <g transform="translate(-14,0)">
+    <text x="28" y="140" font-family="DejaVu Sans, Arial, sans-serif" font-weight="bold" font-size="104" letter-spacing="-6" fill="#1F2937">Print</text>
+    <path d="M459 190 V203 Q459 210 452 210 H14 Q0 210 0 196 V20 Q0 6 14 6 H292 Q306 6 306 20 V190 Q306 198 298 198 H26 Q12 198 12 184 V32 Q12 18 26 18 H160"
+          stroke="#22C55E" stroke-width="7" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+    <g transform="translate(-4,0)">
       <path d="M463 -4 V20" stroke="#22C55E" stroke-width="10" stroke-linecap="round"/>
       <rect x="393" y="18" width="140" height="8" rx="4" fill="#9CA3AF"/>
       <rect x="393" y="31" width="140" height="8" rx="4" fill="#9CA3AF"/>
