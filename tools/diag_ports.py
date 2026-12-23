@@ -12,7 +12,7 @@ win = platform.system() == "Windows"
 try:
     r = subprocess.run(["ping", "-n" if win else "-c", "3", ip], capture_output=True, timeout=30)
     txt = r.stdout.decode("cp866" if win else "utf-8", "ignore")
-    out(f"\nPing: {'✓ отвечает' if r.returncode == 0 else '✗ не отвечает'}")
+    out(f"\nPing: {'✓ отвечает' if r.returncode == 0 and b'ttl=' in r.stdout.lower() else '✗ не отвечает'}")
 except Exception as e:
     txt = ""; out(f"\nPing: не удалось запустить ({e})")
 for line in txt.splitlines():

@@ -8,14 +8,49 @@ import asyncio
 import ipaddress
 import logging
 import socket
+import struct
+import sys
 
 from .creality import probe
 
 log = logging.getLogger("printhub.discovery")
 
 
+MAX_PREFIX = 22      # самая большая сеть, которую просматриваем целиком: /22 = 1022 адреса (так раздаёт TP-Link Deco)
+
+
+def parse_ip_table(data: bytes) -> dict:
+    """Таблица адресов Windows (GetIpAddrTable) → {адрес: длина маски}."""
+    res = {}
+    for i in range(struct.unpack_from("<I", data)[0]):
+        addr, _index, mask = struct.unpack_from("<4sI4s", data, 4 + i * 24)
+        bits = bin(int.from_bytes(mask, "big")).count("1")
+        if any(addr) and bits:
+            res[socket.inet_ntoa(addr)] = bits
+    return res
+
+
+def _windows_prefixes() -> dict:
+    """Настоящие размеры сетей: домашний роутер — обычно /24, а Deco — /22, и принтер может быть «за» 254 адресами."""
+    if sys.platform != "win32":
+        return {}
+    try:
+        import ctypes
+        api, size = ctypes.windll.iphlpapi, ctypes.c_ulong(0)
+        api.GetIpAddrTable(None, ctypes.byref(size), 0)
+        buf = ctypes.create_string_buffer(size.value)
+        if api.GetIpAddrTable(buf, ctypes.byref(size), 0) == 0:
+            return parse_ip_table(buf.raw)
+    except Exception as e:
+        log.warning("Размер сети не узнали, считаю /24: %s", e)
+    return {}
+
+
+def network_of(ip: str, prefix: int = 24):
+    return ipaddress.ip_network(f"{ip}/{max(MAX_PREFIX, min(30, prefix))}", strict=False)
+
+
 def local_networks() -> set:
-    nets = set()
     ips = set()
     try:
         ips.update(socket.gethostbyname_ex(socket.gethostname())[2])
@@ -29,25 +64,18 @@ def local_networks() -> set:
         pass
     finally:
         s.close()
-    for ip in ips:
-        if not ip.startswith(("127.", "169.254.")):
-            nets.add(ipaddress.ip_network(ip + "/24", strict=False))
-    return nets
+    prefixes = _windows_prefixes()
+    return {network_of(ip, prefixes.get(ip, 24)) for ip in ips if not ip.startswith(("127.", "169.254."))}
 
 
 def candidate_networks(known_ips=(), extra=()) -> list:
     nets = local_networks()
-    for ip in known_ips:
-        try:
-            nets.add(ipaddress.ip_network(ip + "/24", strict=False))
-        except ValueError:
-            pass
-    for n in extra:
+    for n in [f"{ip}/24" for ip in known_ips] + list(extra):
         try:
             nets.add(ipaddress.ip_network(n, strict=False))
         except ValueError:
             pass
-    return sorted(nets, key=str)
+    return list(ipaddress.collapse_addresses(n for n in nets if n.version == 4))   # без повторов
 
 
 async def _port_open(ip: str, port: int, timeout: float) -> bool:
