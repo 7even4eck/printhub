@@ -1,6 +1,6 @@
 [project]
 name = "printhub"
-version = "0.1.0"
+version = "0.2.0"
 description = "PrintHub — одно окно для всех 3D-принтеров в локальной сети"
 authors = [{ name = "7even4eck and Claude (Anthropic)" }]
 requires-python = ">=3.11"

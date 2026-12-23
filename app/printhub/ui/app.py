@@ -12,6 +12,7 @@ import flet as ft
 from .. import VERSION, REPO, REPO_URL
 from ..config import Config, PrinterEntry
 from .. import creality
+from ..camera import CameraServer
 from ..creality import CrealityPrinter, probe
 from ..discovery import candidate_networks, scan
 from ..logs import export_logs
@@ -50,6 +51,7 @@ class PrintHubApp:
         self.file_picker = ft.FilePicker()
         page.services.append(self.file_picker)
         self.clipboard = ft.Clipboard()
+        self.cameras = CameraServer()
         page.services.append(self.clipboard)
 
     # ---------- оформление ----------
@@ -413,6 +415,8 @@ class PrintHubApp:
             controls.append(ft.OutlinedButton("Стоп", icon=ft.Icons.STOP, on_click=lambda _: confirm(
                 "Остановить печать?", "Печать будет прервана, продолжить её будет нельзя.",
                 lambda: self.page.run_task(act, d.stop(), "Стоп отправлен"))))
+        if (slot.entry.model or st.model) != "F005":          # F005 — Ender-3 V3 KE, камеры в нём нет
+            controls.append(ft.FilledTonalButton("Камера", icon=ft.Icons.VIDEOCAM_OUTLINED, on_click=lambda _: self.open_camera(slot)))
         light = ft.Switch(label="Подсветка", value=st.light == 1, disabled=st.light < 0,
                           on_change=lambda e: self.page.run_task(act, d.set_light(e.control.value), "Готово"))
         if slot.job_done and slot.view in ("ready", "cool"):
@@ -444,6 +448,13 @@ class PrintHubApp:
             ft.TextButton("Закрыть", on_click=lambda _: self.close())]))
         if st.online:
             self.page.run_task(load_files)
+
+    def open_camera(self, slot):
+        try:
+            self.cameras.open(slot.entry)
+        except Exception as ex:
+            log.exception("Камера не открылась")
+            self.toast(f"Камера не открылась: {ex}")
 
     def remove_slot(self, slot):
         self.page.run_task(slot.driver.close)
