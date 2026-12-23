@@ -162,6 +162,13 @@ async def webrtc(ip, tag, seconds=12):
     out(f"  ✓ Ответ получен, кодек видео: {codec}")
     out("  Параметры видео от принтера: " + "; ".join(ln for ln in answer.splitlines() if ln.startswith(("a=rtpmap", "a=fmtp"))))
     open(f"camera_raw_{tag}.txt", "w", encoding="utf-8").write(answer)
+    if "cname:pear" in answer:
+        # Камера принтера (библиотека libpeer) всегда объявляет себя «главной» стороной ICE с приоритетом 0
+        # и ждёт успешного ответа на свои проверки. Если мы тоже «главные», мы по правилам отвечаем ей
+        # «конфликт ролей» (487), и видео не запускается. Поэтому уступаем: становимся «подчинёнными».
+        for t in pc.getTransceivers():
+            t.receiver.transport.transport._connection.ice_controlling = False
+        out("  Камера на libpeer: уступаю ей роль ведущей стороны")
     try:
         await pc.setRemoteDescription(RTCSessionDescription(fix_answer(answer), "answer"))
     except Exception as e:
