@@ -12,3 +12,6 @@ __pycache__/
 .venv/
 build/
 dist/
+tools/go2rtc*
+!tools/check_go2rtc.*
+camera_*
