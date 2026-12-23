@@ -4,6 +4,7 @@
 Протокол по открытым описаниям: anycubic-lan (MIT), kobra-connect (Apache-2.0).
 Пароли и ключи принтера НЕ сохраняются в файлы — в логе они вырезаны."""
 import json, time, uuid, random, string, hashlib, base64, re, ssl, os, tempfile, threading, datetime, warnings
+import socket, concurrent.futures
 import urllib.request, urllib.parse
 warnings.filterwarnings("ignore")
 
@@ -17,10 +18,33 @@ def redact(s):
 def out(s=""):
     print(s); log.append(redact(str(s)))
 
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))      # мимо системного прокси
+
+def with_host(url, ip):
+    """Принтер мог запомнить адрес из прежней сети — подставляем тот, по которому он отвечает сейчас."""
+    u = urllib.parse.urlsplit(url)
+    if not u.hostname or u.hostname == ip: return url
+    out(f"  (принтер назвал старый адрес {u.hostname}, использую {ip})")
+    return u._replace(netloc=ip + (f":{u.port}" if u.port else "")).geturl()
+
+def find_kobra():
+    """Ищет порт 18910 (LAN-режим Anycubic) в сетях компьютера: хот-спот, Wi-Fi, кабель."""
+    ips = set()
+    try: ips.update(socket.gethostbyname_ex(socket.gethostname())[2])
+    except OSError: pass
+    nets = sorted({i.rsplit(".", 1)[0] for i in ips if not i.startswith(("127.", "169.254."))} | {"192.168.137"})
+    print("Ищу Kobra в сетях: " + ", ".join(n + ".x" for n in nets))
+    def ok(ip):
+        try:
+            with socket.create_connection((ip, 18910), timeout=1.5): return ip
+        except OSError: return None
+    with concurrent.futures.ThreadPoolExecutor(128) as ex:
+        return [r for r in ex.map(ok, [f"{n}.{i}" for n in nets for i in range(1, 255)]) if r]
+
 def http_json(method, url, timeout=10):
     req = urllib.request.Request(url, method=method)
     if method == "POST": req.add_header("Content-Type", "application/json")
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    with OPENER.open(req, timeout=timeout) as r:
         return json.loads(r.read())
 
 def handshake(ip):
@@ -31,7 +55,7 @@ def handshake(ip):
     if info.get("ctrlType") != "lan":
         out("✗ Принтер в ОБЛАЧНОМ режиме. Включите на принтере: Настройки → Сеть → LAN-режим, перезагрузите принтер.")
         return None, info
-    token, ctrl_url = info["token"], info["ctrlInfoUrl"]
+    token, ctrl_url = info["token"], with_host(info["ctrlInfoUrl"], ip)
     ts = int(time.time() * 1000)
     nonce = "".join(random.choices(string.ascii_letters + string.digits, k=6))
     keyed = hashlib.md5(token[:16].encode()).hexdigest()
@@ -51,7 +75,7 @@ def handshake(ip):
     for k in ("password", "username", "devicepk", "devicecrt"):
         SECRETS.append(creds.get(k, ""))
     m = re.match(r"mqtts?://([^:/]+)(?::(\d+))?", creds["broker"])
-    creds["_host"], creds["_port"] = m.group(1), int(m.group(2) or 9883)
+    creds["_host"], creds["_port"] = ip, int(m.group(2) or 9883)
     creds["_model"] = str(info["modelId"])
     out(f"✓ Вход выполнен. Брокер принтера: {creds['_host']}:{creds['_port']}")
     return creds, info
@@ -207,7 +231,7 @@ def step_upload(k, url):
     req = urllib.request.Request(url, data=body, method="POST",
                                  headers={"Content-Type": f"multipart/form-data; boundary={b}"})
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
+        with OPENER.open(req, timeout=30) as r:
             out(f"Загрузка: HTTP {r.status} {r.read().decode('utf-8', 'ignore')[:200]}")
     except Exception as e:
         out(f"✗ Загрузка: {type(e).__name__}: {e}")
@@ -220,8 +244,13 @@ def step_upload(k, url):
 
 def main():
     last = "last_ip_anycubic.txt"
-    default = open(last).read().strip() if os.path.exists(last) else ""
-    ip = input(f"IP Kobra 3 Max{f' [{default}]' if default else ''}: ").strip() or default
+    ip = input("IP Kobra 3 Max с его экрана (или просто Enter — найду сам): ").strip()
+    if not ip:
+        found = find_kobra()
+        if found: ip = found[0]
+        else:
+            print("Не нашёл Kobra. Проверьте, что она в сети Printers и включён LAN-режим.")
+            ip = input("IP с экрана принтера: ").strip()
     open(last, "w").write(ip)
     out(f"{datetime.datetime.now():%Y-%m-%d %H:%M}  Принтер: {ip}")
     k = None
@@ -232,6 +261,7 @@ def main():
         out("✓ Подключился к принтеру (MQTT)")
         time.sleep(1)
         url = show_status(k)
+        if url: url = with_host(url, ip)
         if yes("Шаг 2: мигнуть подсветкой?"): step_light(k)
         if yes("Шаг 3: получить список файлов?"): step_files(k)
         if yes("Шаг 4: загрузить на принтер маленький тестовый файл? (печать НЕ начнётся)"): step_upload(k, url)
