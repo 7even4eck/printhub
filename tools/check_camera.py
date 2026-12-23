@@ -12,7 +12,9 @@
 import asyncio
 import base64
 import datetime
+import ipaddress
 import json
+import logging
 import os
 import socket
 import time
@@ -70,10 +72,49 @@ def fix_answer(sdp):
     return "\r\n".join(ln for ln in out_lines if ln) + "\r\n"
 
 
-async def webrtc(ip, tag, seconds=15):
+def only_printer_net(sdp, ip):
+    """Оставляет в предложении только наши адреса из той же сети, что и принтер.
+    Встроенная WebRTC-библиотека принтера («pear») не начинает соединение, если ей дать
+    «чужие» адреса (виртуальные адаптеры, VPN, IPv6)."""
+    net = ipaddress.ip_network(f"{ip}/24", strict=False)
+    lines = sdp.replace("\r\n", "\n").split("\n")
+    cands = [ln for ln in lines if ln.startswith("a=candidate:")]
+
+    def addr(ln):
+        f = ln.split()
+        return f[4], f[2].upper()                # адрес, протокол
+
+    def good(ln, same_net):
+        a, proto = addr(ln)
+        try:
+            v4 = ipaddress.ip_address(a).version == 4
+        except ValueError:
+            return False
+        return proto == "UDP" and v4 and (not same_net or ipaddress.ip_address(a) in net)
+
+    keep = [c for c in cands if good(c, True)] or [c for c in cands if good(c, False)]
+    out(f"  Адреса компьютера: {', '.join(sorted({addr(c)[0] for c in cands})) or 'нет'}")
+    out(f"  Отдаю принтеру: {', '.join(sorted({addr(c)[0] for c in keep})) or 'нет'}")
+    return "\r\n".join(ln for ln in lines if ln and (not ln.startswith("a=candidate:") or ln in keep)) + "\r\n"
+
+
+async def webrtc(ip, tag, seconds=12):
+    import aiortc.rtp
     from aiortc import RTCPeerConnection, RTCSessionDescription, RTCConfiguration
+    aiortc.rtp.DYNAMIC_PAYLOAD_TYPES = set(range(96, 128)) | {0}  # принтер называет видео номером 0
+    ice_log = []
+
+    class H(logging.Handler):
+        def emit(self, rec):
+            ice_log.append(f"{time.strftime('%H:%M:%S')} {rec.getMessage()}")
+    for name in ("aioice.ice", "aiortc"):
+        lg = logging.getLogger(name)
+        lg.setLevel(logging.INFO)
+        lg.addHandler(H())
+
     pc = RTCPeerConnection(RTCConfiguration(iceServers=[]))      # только локальная сеть, без внешних серверов
     pc.addTransceiver("video", direction="recvonly")
+    connected = asyncio.Event()
     got = {"frames": 0, "size": None, "saved": 0, "first": None}
     done = asyncio.Event()
 
@@ -84,9 +125,10 @@ async def webrtc(ip, tag, seconds=15):
         async def reader():
             while not done.is_set():
                 try:
-                    frame = await asyncio.wait_for(track.recv(), 5)
+                    frame = await asyncio.wait_for(track.recv(), 25)
                 except Exception as e:
-                    out(f"  ✗ Видео прервалось: {type(e).__name__}")
+                    if not done.is_set():
+                        out(f"  ✗ Видео прервалось: {type(e).__name__}")
                     break
                 got["frames"] += 1
                 got["first"] = got["first"] or time.time()
@@ -101,11 +143,17 @@ async def webrtc(ip, tag, seconds=15):
     @pc.on("connectionstatechange")
     async def on_state():
         out(f"  соединение: {pc.connectionState}")
+        if pc.connectionState == "connected":
+            connected.set()
+
+    @pc.on("iceconnectionstatechange")
+    async def on_ice():
+        out(f"  связь (ICE): {pc.iceConnectionState}")
 
     await pc.setLocalDescription(await pc.createOffer())
     out("  Отправляю запрос камере…")
     try:
-        answer = await asyncio.to_thread(signal, ip, pc.localDescription.sdp)
+        answer = await asyncio.to_thread(signal, ip, only_printer_net(pc.localDescription.sdp, ip))
     except Exception as e:
         out(f"  ✗ Принтер не принял запрос: {type(e).__name__}: {e}")
         await pc.close()
@@ -120,8 +168,16 @@ async def webrtc(ip, tag, seconds=15):
         out(f"  ✗ Не удалось принять параметры видео: {type(e).__name__}: {e}")
         await pc.close()
         return False
-    await asyncio.sleep(seconds)
+    try:
+        await asyncio.wait_for(connected.wait(), 20)
+        out(f"  ✓ Соединение установлено, принимаю видео {seconds} с…")
+        await asyncio.sleep(seconds)
+    except asyncio.TimeoutError:
+        out("  ✗ За 20 секунд соединение не установилось")
     done.set()
+    open(f"camera_ice_{tag}.txt", "w", encoding="utf-8").write("\n".join(ice_log))
+    ok = sum("SUCCEEDED" in ln for ln in ice_log)
+    out(f"  Проверок связи успешно: {ok}")
     if got["frames"]:
         dur = max(0.1, time.time() - got["first"])
         out(f"  Итог: {got['frames']} кадров за {dur:.0f} с ≈ {got['frames'] / dur:.1f} кадр/с, разрешение {got['size'][0]}×{got['size'][1]}")
@@ -169,7 +225,7 @@ def main():
         out(f"✗ Неожиданная ошибка: {type(e).__name__}: {e}")
     finally:
         open(f"camera_result_{tag}.txt", "w", encoding="utf-8").write("\n".join(log))
-        print(f"\nГотово. Пришлите camera_result_{tag}.txt, camera_raw_{tag}.txt и картинки camera_{tag}_*.jpg")
+        print(f"\nГотово. Пришлите camera_result_{tag}.txt, camera_ice_{tag}.txt и картинки camera_{tag}_*.jpg")
 
 
 if __name__ == "__main__":
