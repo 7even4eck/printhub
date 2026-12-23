@@ -98,7 +98,7 @@ def only_printer_net(sdp, ip):
     return "\r\n".join(ln for ln in lines if ln and (not ln.startswith("a=candidate:") or ln in keep)) + "\r\n"
 
 
-async def webrtc(ip, tag, seconds=12):
+async def webrtc(ip, tag, dtls_server=False, wait=12, seconds=12):
     import aiortc.rtp
     from aiortc import RTCPeerConnection, RTCSessionDescription, RTCConfiguration
     aiortc.rtp.DYNAMIC_PAYLOAD_TYPES = set(range(96, 128)) | {0}  # принтер называет видео номером 0
@@ -107,14 +107,35 @@ async def webrtc(ip, tag, seconds=12):
     class H(logging.Handler):
         def emit(self, rec):
             ice_log.append(f"{time.strftime('%H:%M:%S')} {rec.getMessage()}")
-    for name in ("aioice.ice", "aiortc"):
+    for name, lvl in (("aioice.ice", logging.INFO), ("aiortc", logging.INFO), ("aiortc.rtcdtlstransport", logging.DEBUG)):
         lg = logging.getLogger(name)
-        lg.setLevel(logging.INFO)
-        lg.addHandler(H())
+        lg.setLevel(lvl)
+        lg.handlers = [H()]
 
     pc = RTCPeerConnection(RTCConfiguration(iceServers=[]))      # только локальная сеть, без внешних серверов
     pc.addTransceiver("video", direction="recvonly")
     connected = asyncio.Event()
+
+    # счётчик пакетов после установления связи: что именно принтер нам шлёт и что шлём мы
+    kinds = {"in": {}, "out": {}}
+
+    def kind(b):
+        c = b[0] if b else -1
+        return "DTLS" if 20 <= c <= 63 else "RTP/RTCP" if 128 <= c <= 191 else "STUN" if c < 4 else f"прочее({c})"
+    ice_t = pc.getTransceivers()[0].receiver.transport.transport
+    raw_recv, raw_send = ice_t._recv, ice_t._send
+
+    async def recv_counted():
+        data = await raw_recv()
+        k = kind(data)
+        kinds["in"][k] = kinds["in"].get(k, 0) + 1
+        return data
+
+    async def send_counted(data):
+        k = kind(data)
+        kinds["out"][k] = kinds["out"].get(k, 0) + 1
+        return await raw_send(data)
+    ice_t._recv, ice_t._send = recv_counted, send_counted
     got = {"frames": 0, "size": None, "saved": 0, "first": None}
     done = asyncio.Event()
 
@@ -162,27 +183,28 @@ async def webrtc(ip, tag, seconds=12):
     out(f"  ✓ Ответ получен, кодек видео: {codec}")
     out("  Параметры видео от принтера: " + "; ".join(ln for ln in answer.splitlines() if ln.startswith(("a=rtpmap", "a=fmtp"))))
     open(f"camera_raw_{tag}.txt", "w", encoding="utf-8").write(answer)
-    if "cname:pear" in answer:
-        # Камера принтера (библиотека libpeer) всегда объявляет себя «главной» стороной ICE с приоритетом 0
-        # и ждёт успешного ответа на свои проверки. Если мы тоже «главные», мы по правилам отвечаем ей
-        # «конфликт ролей» (487), и видео не запускается. Поэтому уступаем: становимся «подчинёнными».
-        for t in pc.getTransceivers():
-            t.receiver.transport.transport._connection.ice_controlling = False
-        out("  Камера на libpeer: уступаю ей роль ведущей стороны")
     try:
-        await pc.setRemoteDescription(RTCSessionDescription(fix_answer(answer), "answer"))
+        fixed = fix_answer(answer)
+        if dtls_server:
+            # пробуем быть «сервером» шифрования: принтер, вопреки своему ответу, может ждать этого от нас
+            fixed = fixed.replace("a=setup:passive", "a=setup:active")
+        await pc.setRemoteDescription(RTCSessionDescription(fixed, "answer"))
     except Exception as e:
         out(f"  ✗ Не удалось принять параметры видео: {type(e).__name__}: {e}")
         await pc.close()
         return False
     try:
-        await asyncio.wait_for(connected.wait(), 20)
+        await asyncio.wait_for(connected.wait(), wait)
         out(f"  ✓ Соединение установлено, принимаю видео {seconds} с…")
         await asyncio.sleep(seconds)
     except asyncio.TimeoutError:
-        out("  ✗ За 20 секунд соединение не установилось")
+        out(f"  ✗ За {wait} секунд соединение не установилось")
     done.set()
-    open(f"camera_ice_{tag}.txt", "w", encoding="utf-8").write("\n".join(ice_log))
+    fmt = lambda d: ", ".join(f"{k}: {v}" for k, v in d.items()) or "ничего"
+    out(f"  Пакеты от принтера — {fmt(kinds['in'])}; от нас — {fmt(kinds['out'])}")
+    mode = "server" if dtls_server else "client"
+    with open(f"camera_ice_{tag}.txt", "a", encoding="utf-8") as f:
+        f.write(f"===== попытка: мы — {mode} =====\n" + "\n".join(ice_log) + "\n\n")
     ok = sum("SUCCEEDED" in ln for ln in ice_log)
     out(f"  Проверок связи успешно: {ok}")
     if got["frames"]:
@@ -220,7 +242,12 @@ def main():
     try:
         if port_open(ip, 8000):
             out("\n--- WebRTC (порт 8000) ---")
-            asyncio.run(webrtc(ip, tag))
+            if os.path.exists(f"camera_ice_{tag}.txt"):
+                os.remove(f"camera_ice_{tag}.txt")
+            out("Попытка 1: как обещает принтер (мы начинаем шифрование)")
+            if not asyncio.run(webrtc(ip, tag)):
+                out("\nПопытка 2: наоборот (ждём, что шифрование начнёт принтер)")
+                asyncio.run(webrtc(ip, tag, dtls_server=True))
         elif port_open(ip, 8080):
             out("\n--- MJPEG (порт 8080) ---")
             mjpeg(ip, tag)
