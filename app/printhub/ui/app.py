@@ -20,6 +20,7 @@ from ..netinfo import mac_for
 from ..notify import system_notify
 from ..paths import data_dir, is_portable, assets_dir
 from . import theme as T
+from .camera_view import CameraView
 from .card import PrinterCard, fmt_time
 
 log = logging.getLogger("printhub.ui")
@@ -51,7 +52,7 @@ class PrintHubApp:
         self.file_picker = ft.FilePicker()
         page.services.append(self.file_picker)
         self.clipboard = ft.Clipboard()
-        self.cameras = CameraServer()
+        self.cameras = CameraServer(self.cfg.settings)
         page.services.append(self.clipboard)
 
     # ---------- оформление ----------
@@ -451,7 +452,8 @@ class PrintHubApp:
 
     def open_camera(self, slot):
         try:
-            self.cameras.open(slot.entry)
+            self.close()
+            CameraView(self, slot.entry).open()
         except Exception as ex:
             log.exception("Камера не открылась")
             self.toast(f"Камера не открылась: {ex}")
@@ -548,6 +550,7 @@ class PrintHubApp:
         nf = [("notify_finished", "Печать завершена"), ("notify_ready", "Можно снимать"), ("notify_paused", "Пауза"),
               ("notify_error", "Ошибка"), ("notify_offline", "Принтер пропал из сети"), ("notify_sound", "Звук уведомлений")]
         boxes = {k: ft.Checkbox(label=t, value=getattr(s, k)) for k, t in nf}
+        shots = ft.Checkbox(label="Кнопка «Снимок» в окне камеры", value=s.camera_snapshots)
         subnets = ft.TextField(label="Дополнительные сети для поиска (через запятую)", value=", ".join(s.subnets),
                                hint_text="192.168.68.0/24")
 
@@ -559,6 +562,7 @@ class PrintHubApp:
                 pass
             for k, b in boxes.items():
                 setattr(s, k, b.value)
+            s.camera_snapshots = shots.value
             s.subnets = [x.strip() for x in (subnets.value or "").split(",") if x.strip()]
             self.cfg.save()
             self.close()
@@ -568,6 +572,7 @@ class PrintHubApp:
             ft.Text("Оформление", weight=ft.FontWeight.W_600), theme, glass, anim,
             ft.Text("Печать", weight=ft.FontWeight.W_600), ready,
             ft.Text("Уведомления", weight=ft.FontWeight.W_600), *boxes.values(),
+            ft.Text("Камера", weight=ft.FontWeight.W_600), shots,
             ft.Text("Сеть", weight=ft.FontWeight.W_600), subnets,
         ], tight=True, spacing=10, width=440, scroll=ft.ScrollMode.AUTO, height=520),
             [ft.TextButton("Отмена", on_click=lambda _: self.close()), ft.FilledButton("Сохранить", on_click=save)]))

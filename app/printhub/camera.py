@@ -2,9 +2,8 @@
 """Живая камера принтеров Creality.
 
 Новые прошивки K1 Max / K1C отдают видео по WebRTC (порт 8000), старые — MJPEG (порт 8080).
-WebRTC лучше всего умеет браузер, поэтому камера открывается отдельным окном Microsoft Edge
-(без вкладок и адресной строки). Окно берёт страницу у PrintHub с адреса 127.0.0.1, а PrintHub
-передаёт запрос браузера принтеру и исправляет две особенности камер Creality (проверено на K1 Max):
+Обычно видео показывает сам PrintHub (player.py). Запасной путь — отдельное окно Microsoft Edge
+без вкладок. В обоих случаях запрос к камере идёт через этот модуль: он исправляет две особенности камер Creality (проверено на K1 Max):
 
   1. Браузер прячет адрес компьютера за именем «xxxx.local». Принтер его не понимает и не начинает
      передачу, поэтому подставляем настоящий адрес.
@@ -45,7 +44,7 @@ button{font:inherit;font-weight:600;color:#fff;background:#16A34A;border:0;borde
 button:focus-visible{outline:2px solid #86EFAC;outline-offset:2px}[hidden]{display:none!important}
 </style>
 <div id=w><video id=v autoplay muted playsinline></video><img id=i alt="Камера" hidden><div id=m role=status>Подключаюсь к камере…</div></div>
-<footer><span id=s></span><button id=shot>Снимок</button><button id=full>На весь экран</button></footer>
+<footer><span id=s></span><button id=shot __SHOT__>Снимок</button><button id=full>На весь экран</button></footer>
 <script>
 const $=id=>document.getElementById(id),v=$('v'),img=$('i'),m=$('m'),s=$('s');
 let pc=null,kind='',stop=false;
@@ -160,7 +159,27 @@ def fix_answer(answer: str, offer: str) -> str:
     return "\r\n".join(res) + "\r\n"
 
 
-def exchange(ip: str, offer: str) -> str:
+def fix_answer_go2rtc(answer: str, offer: str) -> str:
+    """Для go2rtc в ответе должен остаться ровно один формат — тот, под которым пойдёт видео.
+    Обычно это последний H264 из запроса; если принтер честно назвал другой номер из запроса — верим ему.
+    Первый номер go2rtc в режиме creality пропускает, поэтому ставим перед ним пустышку."""
+    h264 = re.findall(r"^a=rtpmap:(\d+) H264/90000", offer, re.M)
+    named = re.search(r"^m=video \S+ \S+ (.+?)\r?$", answer, re.M)
+    if not h264 or not named:
+        return answer
+    pt = next((x for x in named.group(1).split()[1:] if x in h264), h264[-1])
+    fixed = []
+    for ln in fix_answer(answer, offer).split("\r\n"):
+        m = re.match(r"a=(?:rtpmap|fmtp|rtcp-fb):(\d+)", ln)
+        if m and m.group(1) != pt:
+            continue
+        if ln.startswith("m=video "):
+            ln = " ".join(ln.split(" ")[:3] + ["1", pt])
+        fixed.append(ln)
+    return "\r\n".join(fixed)
+
+
+def exchange(ip: str, offer: str, fix=fix_answer) -> str:
     """Обмен с камерой: base64(JSON) туда и обратно, как в веб-интерфейсе Creality."""
     offer = fix_offer(offer, _my_ip(ip))
     body = base64.b64encode(json.dumps({"type": "offer", "sdp": offer}, separators=(",", ":")).encode())
@@ -171,16 +190,21 @@ def exchange(ip: str, offer: str) -> str:
         payload = r.read().decode("utf-8", "ignore").strip()
     if not payload.startswith("v=0"):
         payload = json.loads(base64.b64decode(payload).decode("utf-8", "ignore"))["sdp"]
-    return fix_answer(payload, offer)
+    return fix(payload, offer)
 
 
 class CameraServer:
     """Маленький веб-сервер для окон камер. Запускается при первом открытии камеры."""
 
-    def __init__(self):
+    def __init__(self, settings):
+        self.settings = settings
         self.token = secrets.token_urlsafe(16)
         self.entries = {}                     # номер камеры → запись принтера (IP берём свежий при каждом запросе)
         self.srv = None
+
+    def relay_url(self, entry) -> str:
+        """Адрес «камеры» для go2rtc: отвечает как принтер, но с исправленными номерами форматов."""
+        return self.url_for(entry) + "webrtc_local"
 
     def url_for(self, entry) -> str:
         if self.srv is None:
@@ -233,7 +257,8 @@ class CameraServer:
                 if entry is None:
                     self.reply("Нет такой камеры", code=404)
                 elif action == "":
-                    self.reply(PAGE.replace("__TITLE__", html.escape(entry.title)), "text/html")
+                    self.reply(PAGE.replace("__TITLE__", html.escape(entry.title))
+                               .replace("__SHOT__", "" if outer.settings.camera_snapshots else "hidden"), "text/html")
                 elif action == "mjpeg":
                     self.mjpeg(entry.ip)
                 else:
@@ -258,7 +283,15 @@ class CameraServer:
             def do_POST(self):
                 entry, action = self.route()
                 body = self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 200_000)).decode("utf-8", "replace")
-                if entry is None or self.headers.get("Origin") != f"http://127.0.0.1:{self.server.server_address[1]}":
+                if entry is not None and action == "webrtc_local" and not self.headers.get("Origin"):
+                    try:                                  # запрос от go2rtc: формат как у принтера
+                        offer = json.loads(base64.b64decode(body))["sdp"]
+                        sdp = exchange(entry.ip, offer, fix_answer_go2rtc)
+                        self.reply(base64.b64encode(json.dumps({"type": "answer", "sdp": sdp}).encode()).decode())
+                    except Exception as e:
+                        log.warning("Камера %s не приняла запрос: %s: %s", entry.ip, type(e).__name__, e)
+                        self.reply("", code=502)
+                elif entry is None or self.headers.get("Origin") != f"http://127.0.0.1:{self.server.server_address[1]}":
                     self.reply("Доступ закрыт", code=403)
                 elif action == "kind":
                     self.reply(camera_kind(entry.ip))
