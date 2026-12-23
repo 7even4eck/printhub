@@ -15,3 +15,5 @@ dist/
 tools/go2rtc*
 !tools/check_go2rtc.*
 camera_*
+browser_result_*
+browser_sdp_*
