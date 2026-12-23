@@ -156,7 +156,7 @@ def ask_printers():
                 ip = str(ipaddress.IPv4Address(ip)) if ip else ""
                 break
             except ValueError:
-                print("   Это не похоже на IP. Нужно так: 192.168.68.109")
+                print("   Это не похоже на IP. Нужно так: 192.168.1.50")
         ssid = input("   Название Wi-Fi на его экране (не видно — Enter): ").strip()
         res.append({"name": name, "ip": ip, "ssid": ssid, "arp": 0, "port": 0, "tries": 0})
 

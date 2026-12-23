@@ -14,7 +14,7 @@ from ..config import Config, PrinterEntry
 from .. import creality
 from ..camera import CameraServer
 from ..creality import CrealityPrinter, probe
-from ..discovery import candidate_networks, scan
+from ..discovery import candidate_networks, describe, scan
 from ..logs import export_logs
 from ..netinfo import mac_for
 from ..notify import system_notify
@@ -471,7 +471,7 @@ class PrintHubApp:
         results = ft.Column(spacing=6)
         bar = ft.ProgressBar(value=0, color=T.GREEN)
         status = ft.Text("Ищу принтеры Creality в сети…", size=13, color=p["muted"])
-        ip_field = ft.TextField(label="Или добавить по IP", hint_text="192.168.68.107", expand=True)
+        ip_field = ft.TextField(label="Или добавить по IP", hint_text="например, 192.168.1.50", expand=True)
 
         def add(item):
             if self.cfg.find(item["hostname"]):
@@ -496,7 +496,7 @@ class PrintHubApp:
 
         async def run_scan():
             nets = candidate_networks([s.entry.ip for s in self.slots], self.cfg.settings.subnets)
-            status.value = "Ищу в сетях: " + ", ".join(map(str, nets))
+            status.value = "Ищу: " + describe(nets)
             self.page.update()
 
             def prog(k):
@@ -552,7 +552,7 @@ class PrintHubApp:
         boxes = {k: ft.Checkbox(label=t, value=getattr(s, k)) for k, t in nf}
         shots = ft.Checkbox(label="Кнопка «Снимок» в окне камеры", value=s.camera_snapshots)
         subnets = ft.TextField(label="Дополнительные сети для поиска (через запятую)", value=", ".join(s.subnets),
-                               hint_text="192.168.68.0/24")
+                               hint_text="обычно не нужно, находятся сами")
 
         def save(_):
             s.theme, s.glass, s.animations = theme.value, glass.value, anim.value

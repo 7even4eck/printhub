@@ -1,7 +1,10 @@
 """Поиск принтеров в сети.
 
-Ищем открытый порт 9999 (Creality) во всех известных подсетях: сети самого компьютера,
-сети, где принтеры были раньше, и сети, добавленные вручную в настройках.
+Ищем открытый порт 9999 (Creality). Где искать, определяется само, вписанных адресов здесь нет:
+  * все сети, к которым подключён компьютер, — адрес и размер каждой берём у Windows;
+  * если сеть огромная (офис, общежитие) — ближайшие 1022 адреса и все устройства, которые
+    компьютер уже видел в этой сети (таблица соседей Windows);
+  * сети, где принтеры были раньше, и сети, добавленные вручную в настройках.
 Найденный принтер узнаём по имени в сети (hostname), поэтому смена IP ничего не ломает.
 """
 import asyncio
@@ -28,6 +31,33 @@ def parse_ip_table(data: bytes) -> dict:
         if any(addr) and bits:
             res[socket.inet_ntoa(addr)] = bits
     return res
+
+
+def parse_neighbor_table(data: bytes) -> set:
+    """Таблица соседей Windows (GetIpNetTable) → адреса устройств, с которыми компьютер уже общался."""
+    res = set()
+    for i in range(struct.unpack_from("<I", data)[0]):
+        _index, mac_len, _mac, addr, kind = struct.unpack_from("<II8s4sI", data, 4 + i * 24)
+        ip = ipaddress.IPv4Address(addr)
+        if mac_len and kind != 2 and ip.is_private and not ip.is_loopback and not ip.is_link_local:   # 2 — устаревшая запись
+            res.add(str(ip))
+    return res
+
+
+def _windows_neighbors() -> set:
+    if sys.platform != "win32":
+        return set()
+    try:
+        import ctypes
+        api, size = ctypes.windll.iphlpapi, ctypes.c_ulong(0)
+        api.GetIpNetTable(None, ctypes.byref(size), 0)
+        size.value += 2400                       # запас: таблица могла вырасти между вызовами
+        buf = ctypes.create_string_buffer(size.value)
+        if api.GetIpNetTable(buf, ctypes.byref(size), 0) == 0:
+            return parse_neighbor_table(buf.raw)
+    except Exception as e:
+        log.warning("Таблица соседей недоступна: %s", e)
+    return set()
 
 
 def _windows_prefixes() -> dict:
@@ -70,12 +100,19 @@ def local_networks() -> set:
 
 def candidate_networks(known_ips=(), extra=()) -> list:
     nets = local_networks()
-    for n in [f"{ip}/24" for ip in known_ips] + list(extra):
+    for n in [f"{ip}/24" for ip in known_ips] + list(extra) + sorted(_windows_neighbors()):
         try:
             nets.add(ipaddress.ip_network(n, strict=False))
         except ValueError:
             pass
     return list(ipaddress.collapse_addresses(n for n in nets if n.version == 4))   # без повторов
+
+
+def describe(networks) -> str:
+    """Понятная строка для окна поиска: где ищем и сколько адресов."""
+    big = [n for n in networks if n.prefixlen <= 30]
+    total = sum(max(1, n.num_addresses - 2) if n.prefixlen <= 30 else n.num_addresses for n in networks)
+    return "; ".join(f"{n[0]} – {n[-1]}" for n in big[:3]) + (" и др." if len(big) > 3 else "") + f" (адресов: {total})"
 
 
 async def _port_open(ip: str, port: int, timeout: float) -> bool:
@@ -89,7 +126,7 @@ async def _port_open(ip: str, port: int, timeout: float) -> bool:
 
 async def scan(networks, timeout: float = 0.7, concurrency: int = 200, progress=None) -> list:
     """Возвращает [{"ip", "hostname", "model"}] для всех найденных принтеров Creality."""
-    hosts = [str(h) for n in networks for h in n.hosts()]
+    hosts = [str(h) for n in networks for h in (n.hosts() if n.prefixlen <= 30 else n)]
     sem = asyncio.Semaphore(concurrency)
     found_ips = []
     done = 0
@@ -103,7 +140,7 @@ async def scan(networks, timeout: float = 0.7, concurrency: int = 200, progress=
         if progress and done % 50 == 0:
             progress(done / len(hosts))
 
-    log.info("Поиск принтеров в сетях: %s", ", ".join(map(str, networks)))
+    log.info("Поиск принтеров в сетях: %s", ", ".join(str(n) for n in networks if n.prefixlen <= 30))
     await asyncio.gather(*(check(h) for h in hosts))
     results = []
     for ip, info in zip(found_ips, await asyncio.gather(*(probe(ip) for ip in found_ips))):
