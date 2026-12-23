@@ -49,6 +49,27 @@ def signal(ip, offer_sdp):
     return json.loads(base64.b64decode(payload).decode("utf-8", "ignore"))["sdp"]
 
 
+H264_FMTP = "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"
+
+
+def fix_answer(sdp):
+    """Принтер отвечает H264 с профилем, который aiortc не принимает (он знает только «baseline»).
+    Сам декодер (FFmpeg) показывает любой профиль, поэтому подменяем только строку параметров."""
+    lines = sdp.replace("\r\n", "\n").split("\n")
+    h264 = {ln.split(":", 1)[1].split()[0] for ln in lines if ln.startswith("a=rtpmap:") and "H264/" in ln.upper()}
+    out_lines, have = [], set()
+    for ln in lines:
+        if ln.startswith("a=fmtp:") and ln[7:].split()[0] in h264:
+            pt = ln[7:].split()[0]
+            have.add(pt)
+            ln = f"a=fmtp:{pt} {H264_FMTP}"
+        out_lines.append(ln)
+    for pt in h264 - have:                       # параметров не было — добавляем сразу после rtpmap
+        i = next(i for i, ln in enumerate(out_lines) if ln.startswith(f"a=rtpmap:{pt} "))
+        out_lines.insert(i + 1, f"a=fmtp:{pt} {H264_FMTP}")
+    return "\r\n".join(ln for ln in out_lines if ln) + "\r\n"
+
+
 async def webrtc(ip, tag, seconds=15):
     from aiortc import RTCPeerConnection, RTCSessionDescription, RTCConfiguration
     pc = RTCPeerConnection(RTCConfiguration(iceServers=[]))      # только локальная сеть, без внешних серверов
@@ -91,7 +112,14 @@ async def webrtc(ip, tag, seconds=15):
         return False
     codec = next((ln.split(" ", 1)[1] for ln in answer.splitlines() if ln.startswith("a=rtpmap:")), "?")
     out(f"  ✓ Ответ получен, кодек видео: {codec}")
-    await pc.setRemoteDescription(RTCSessionDescription(answer, "answer"))
+    out("  Параметры видео от принтера: " + "; ".join(ln for ln in answer.splitlines() if ln.startswith(("a=rtpmap", "a=fmtp"))))
+    open(f"camera_raw_{tag}.txt", "w", encoding="utf-8").write(answer)
+    try:
+        await pc.setRemoteDescription(RTCSessionDescription(fix_answer(answer), "answer"))
+    except Exception as e:
+        out(f"  ✗ Не удалось принять параметры видео: {type(e).__name__}: {e}")
+        await pc.close()
+        return False
     await asyncio.sleep(seconds)
     done.set()
     if got["frames"]:
@@ -137,9 +165,11 @@ def main():
             out("Камера не найдена: порты 8000 и 8080 закрыты.")
     except ImportError:
         out("✗ Не установлен компонент aiortc. Запускайте через check_camera.bat.")
+    except Exception as e:
+        out(f"✗ Неожиданная ошибка: {type(e).__name__}: {e}")
     finally:
         open(f"camera_result_{tag}.txt", "w", encoding="utf-8").write("\n".join(log))
-        print(f"\nГотово. Пришлите camera_result_{tag}.txt и картинки camera_{tag}_*.jpg")
+        print(f"\nГотово. Пришлите camera_result_{tag}.txt, camera_raw_{tag}.txt и картинки camera_{tag}_*.jpg")
 
 
 if __name__ == "__main__":
