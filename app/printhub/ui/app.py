@@ -15,6 +15,7 @@ from .. import creality
 from ..creality import CrealityPrinter, probe
 from ..discovery import candidate_networks, scan
 from ..logs import export_logs
+from ..netinfo import mac_for
 from ..notify import system_notify
 from ..paths import data_dir, is_portable, assets_dir
 from . import theme as T
@@ -36,6 +37,7 @@ class Slot:
         self.ready_notified = False
         self.dismissed = False       # пользователь нажал «Деталь снята»
         self.view = "offline"
+        self.mac_tried_at = 0.0      # когда последний раз пытались узнать MAC
 
 
 class PrintHubApp:
@@ -47,6 +49,8 @@ class PrintHubApp:
         self.scanning = False
         self.file_picker = ft.FilePicker()
         page.services.append(self.file_picker)
+        self.clipboard = ft.Clipboard()
+        page.services.append(self.clipboard)
 
     # ---------- оформление ----------
     @property
@@ -115,7 +119,8 @@ class PrintHubApp:
         self.refresh_grid()
 
     def _make_card(self, slot: Slot):
-        slot.card = PrinterCard(slot.entry, self.pal, self.open_printer, self.open_rename, self.cfg.settings)
+        slot.card = PrinterCard(slot.entry, self.pal, self.open_printer, self.open_rename, self.cfg.settings,
+                                self.copy_text)
         if slot.driver and slot.driver.state:
             slot.card.apply(slot.driver.state, slot.view, self.cfg.settings.ready_temp, time.time())
             slot.card.draw(time.time())
@@ -178,6 +183,9 @@ class PrintHubApp:
         if st.hostname and st.model and not slot.entry.model:
             slot.entry.model = st.model
             self.cfg.save()
+        if view != "offline" and not slot.entry.mac and time.time() - slot.mac_tried_at > 60:
+            slot.mac_tried_at = time.time()
+            self._bg(self.find_mac(slot))
         if slot.card:
             slot.card.apply(st, view, self.cfg.settings.ready_temp, time.time())
             slot.card.draw(time.time())
@@ -206,6 +214,43 @@ class PrintHubApp:
             log.info("Уведомление: %s — %s", *msg)
             system_notify(msg[0], msg[1], sound=s.notify_sound, icon_path=str(assets_dir() / "icon.png"))
             self.toast(f"{msg[0]}. {msg[1]}")
+
+    async def find_mac(self, slot: Slot):
+        """MAC узнаём в фоне, как только принтер на связи, и запоминаем в настройках."""
+        mac = await asyncio.to_thread(mac_for, slot.entry.ip)
+        if slot.card:
+            slot.card.mac_failed = not mac
+        if mac and mac != slot.entry.mac:
+            slot.entry.mac = mac
+            self.cfg.save()
+            log.info("MAC принтера %s: %s", slot.entry.title, mac)
+            if slot.card and slot.card.net_box.visible:
+                slot.card.set_net_texts()
+                try:
+                    slot.card.net_box.update()
+                except Exception:
+                    pass
+
+    def copy_text(self, text: str, what: str):
+        async def go():
+            try:
+                await self.clipboard.set(text)
+                self.toast(f"{what} скопирован: {text}")
+            except Exception as e:
+                log.warning("Не удалось скопировать в буфер обмена: %s", e)
+                self.toast("Не получилось скопировать — выделите текст и нажмите Ctrl+C")
+        self._bg(go())
+
+    def _bg(self, coro):
+        """Запустить фоновую задачу (держим ссылку, чтобы Python её не выбросил)."""
+        try:
+            task = asyncio.get_running_loop().create_task(coro)
+        except RuntimeError:
+            coro.close()
+            return
+        self._tasks = getattr(self, "_tasks", set())
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
 
     def toast(self, text: str):
         p = self.pal

@@ -85,17 +85,73 @@ def fill(color, blur=None):
 class PrinterCard:
     """Обычный Python-класс; сам элемент интерфейса — self.root."""
 
-    def __init__(self, entry, pal, on_open, on_rename, settings):
+    def __init__(self, entry, pal, on_open, on_rename, settings, on_copy=None):
         self.entry = entry
         self.pal = pal
         self.settings = settings
         self.view = "offline"
         self.state = None
         self._f_drawn = -1.0
+        self.mac_failed = False      # MAC узнать не удалось (например, принтер за другим роутером)
         self._view_t0 = 0.0
         self._build()
-        self.root = ft.Container(content=self.stack, width=W, height=H, on_click=lambda e: on_open(self), border_radius=30)
+        self.on_copy = on_copy or (lambda text, what: None)
+        self.root = ft.Container(content=self.stack, width=W, height=H, on_click=lambda e: on_open(self),
+                                 border_radius=30, on_hover=self._on_hover)
         self.edit_btn.on_click = lambda e: on_rename(self)
+
+    # ---------- IP и MAC при наведении ----------
+    def _on_hover(self, e):
+        inside = e.data is True or str(e.data).lower() == "true"
+        if inside:
+            self.set_net_texts()
+        if self.net_box.visible != inside:
+            self.net_box.visible = inside
+            try:
+                self.net_box.update()
+            except Exception:
+                pass
+
+    def _net_chip(self, label):
+        p = self.pal
+        value = ft.Text(size=13, weight=ft.FontWeight.W_600, color=p["text"], font_family="Consolas",
+                        no_wrap=True, expand=True)
+        icon = ft.Icon(ft.Icons.CONTENT_COPY_ROUNDED, size=15, color=p["muted"])
+        chip = ft.Container(
+            ft.Row([ft.Text(label, size=11, weight=ft.FontWeight.W_700, color=p["muted"], width=32), value, icon],
+                   spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            padding=ft.Padding(12, 7, 10, 7), border_radius=12, bgcolor=p["pill"],
+            tooltip=f"Нажмите, чтобы скопировать {label}", ink=True,
+            on_click=lambda e: self._copy(value.value, label, icon))
+        return chip, value
+
+    def _copy(self, text, label, icon):
+        if not text or text in ("—", "узнаю…"):
+            return
+        self.on_copy(text, label)
+        icon.name, icon.color = ft.Icons.CHECK_ROUNDED, T.GREEN_LIGHT     # галочка на секунду — скопировано
+        try:
+            icon.update()
+        except Exception:
+            return
+
+        async def back():
+            import asyncio
+            await asyncio.sleep(1.2)
+            icon.name, icon.color = ft.Icons.CONTENT_COPY_ROUNDED, self.pal["muted"]
+            try:
+                icon.update()
+            except Exception:
+                pass
+        try:
+            import asyncio
+            self._back_task = asyncio.get_running_loop().create_task(back())
+        except RuntimeError:
+            pass
+
+    def set_net_texts(self):
+        self.ip_val.value = self.entry.ip or "—"
+        self.mac_val.value = self.entry.mac or ("—" if self.view == "offline" or self.mac_failed else "узнаю…")
 
     # ---------- построение ----------
     def _build(self):
@@ -175,7 +231,15 @@ class PrinterCard:
         self.head_shapes = [self.glow, self.shimmer, self.steam, self.fin1, self.fin2, self.neck, self.block, self.nozzle, self.drop]
         self._head_shown = False
         self.canvas = cv.Canvas(list(self.base_shapes), width=W, height=H, left=0, top=0)
-        self.stack = ft.Stack([self.glass, content, self.ready_box, self.canvas], width=W, height=H)
+        # плашка с IP и MAC: видна, только пока курсор над карточкой; нажатие копирует
+        ip_chip, self.ip_val = self._net_chip("IP")
+        mac_chip, self.mac_val = self._net_chip("MAC")
+        self.net_box = ft.Container(
+            ft.Column([ip_chip, mac_chip], spacing=6),
+            left=28, right=28, top=92, padding=8, border_radius=18, visible=False,
+            bgcolor=p["glass_solid"], border=ft.Border.all(1, p["edge"]),
+            shadow=ft.BoxShadow(blur_radius=18, color=p["shadow"], offset=ft.Offset(0, 6)))
+        self.stack = ft.Stack([self.glass, content, self.ready_box, self.canvas, self.net_box], width=W, height=H)
 
     # ---------- данные ----------
     def set_entry_texts(self):

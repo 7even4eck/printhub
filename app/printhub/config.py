@@ -19,6 +19,7 @@ class PrinterEntry:
     model: str = ""
     name: str = ""             # ваше название, например «Большой K1 Max»
     place: str = ""            # где стоит, например «Мастерская, стол у окна»
+    mac: str = ""              # MAC-адрес Wi-Fi принтера (узнаём сами, показываем при наведении на карточку)
 
     @property
     def title(self) -> str:
