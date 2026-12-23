@@ -44,8 +44,12 @@ def get_go2rtc():
         data = r.read()
     if name.endswith(".zip"):
         with zipfile.ZipFile(io.BytesIO(data)) as z:
-            member = next(n for n in z.namelist() if n.lower().endswith("go2rtc.exe"))
-            open(exe, "wb").write(z.read(member))
+            # внутри архива файл называется go2rtc_windows_amd64.exe — берём любой .exe
+            member = next((n for n in z.namelist() if n.lower().endswith(".exe")), None)
+            if member is None:
+                raise RuntimeError(f"в архиве нет программы, внутри: {z.namelist()}")
+            with open(exe, "wb") as f:
+                f.write(z.read(member))
     else:
         open(exe, "wb").write(data)
         os.chmod(exe, 0o755)
