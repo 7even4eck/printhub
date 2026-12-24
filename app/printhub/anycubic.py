@@ -37,7 +37,9 @@ PAUSED = {"pausing", "paused"}
 STOPPING = {"stopping", "stopped", "stoped", "canceled", "cancelled"}        # stoped — так пишет сама прошивка
 JOB_WORDS = RUNNING | PREPARING | PAUSED | STOPPING | {"finished", "failed"}
 
+MATERIALS = ("PETG", "PLA", "ABS", "ASA", "TPU", "PA", "PC", "PVA", "HIPS")
 ERRORS = {
+    10301: "принтер занят или не принял задание, посмотрите на его экран",
     10110: "принтер не понял команду",
     10112: "принтер не принял параметры",
     10115: "принтер не смог прочитать файл",
@@ -139,8 +141,44 @@ def parse_ace(boxes) -> list:
             res.append({"slot": n * 4 + int(_f(s.get("index"))) + 1, "type": s.get("type") or "?",
                         "color": "#%02X%02X%02X" % tuple(int(_f(x)) & 255 for x in c[:3]) if len(c) >= 3 else "",
                         "empty": s.get("edit_status") == 2 or not s.get("type"),
-                        "loaded": b.get("loaded_slot") == s.get("index")})
+                        "loaded": b.get("loaded_slot") == s.get("index") or s.get("status") == 5})
     return res
+
+
+def material_of(text: str) -> str:
+    """Материал из названия файла или слота: «Катушка_PETG_7h55m.gcode» → PETG."""
+    parts = re.split(r"[^A-Z0-9]+", str(text).upper())
+    return next((m for m in MATERIALS if m in parts), "")
+
+
+def read_paints(path) -> list:
+    """Какие пластики нужны файлу: [{"index", "type", "color": [r, g, b]}]. Читает весь файл — вызывать в потоке.
+
+    Слайсер Anycubic пишет строку «; paint_info = [...]». Если её нет, считаем команды смены инструмента T0…T15."""
+    import zipfile
+    zf = zipfile.ZipFile(path) if zipfile.is_zipfile(path) else None
+    try:
+        inner = next((n for n in zf.namelist() if n.lower().endswith(".gcode")), None) if zf else None
+        if zf and not inner:
+            return []
+        tools = set()
+        with (zf.open(inner) if zf else open(path, "rb")) as f:
+            for line in f:
+                if line.startswith(b"; paint_info"):
+                    try:
+                        info = json.loads(line.split(b"=", 1)[1])
+                        res = [{"index": int(p["paint_index"]), "type": str(p.get("material_type") or ""),
+                                "color": [int(c) for c in (p.get("paint_color") or [255, 255, 255])[:3]]} for p in info]
+                        if res:
+                            return res
+                    except (ValueError, KeyError, TypeError, IndexError):
+                        pass
+                elif line[:1] == b"T" and (m := re.match(rb"T(\d{1,2})\s*(;.*)?$", line.strip())) and int(m.group(1)) < 16:
+                    tools.add(int(m.group(1)))
+        return [{"index": i, "type": "", "color": [255, 255, 255]} for i in sorted(tools or {0})]
+    finally:
+        if zf:
+            zf.close()
 
 
 class AnycubicPrinter:
@@ -162,6 +200,7 @@ class AnycubicPrinter:
         self._waiters: list = []           # [(тип, действие, future)]
         self._last_msg = 0.0
         self._light_type = None
+        self._ace_known = False            # принтер уже ответил, есть ли у него ACE
 
     # ---------- соединение ----------
     def start(self):
@@ -347,6 +386,7 @@ class AnycubicPrinter:
             self._apply_phase(word)
             self._emit()
         elif kind == "multiColorBox" and action == "getInfo" and not failed:
+            self._ace_known = True
             self.state.ace = parse_ace(data.get("multi_color_box"))
         elif kind == "light" and action == "query" and not failed:
             lights = data.get("lights") or []
@@ -444,17 +484,35 @@ class AnycubicPrinter:
                       for r in recs if isinstance(r, dict) and r.get("filename") and not r.get("is_dir")]
         return self.files
 
-    async def start_print(self, filename: str):
+    def _ams(self, slots) -> dict:
+        """slots: [(пластик файла из read_paints, номер слота ACE с 1)]."""
+        if not self._ace_known:
+            raise RuntimeError("принтер ещё не сообщил про ACE, попробуйте через несколько секунд")
+        if not self.state.ace:
+            return {"use_ams": False, "ams_box_mapping": []}
+        if not slots:
+            raise RuntimeError("не выбран слот ACE")
+        by_num, mapping = {a["slot"]: a for a in self.state.ace}, []
+        for paint, num in slots:
+            a = by_num.get(num)
+            if not a or a["empty"]:
+                raise RuntimeError(f"слот {num} пустой")
+            rgb = [int(a["color"][i:i + 2], 16) for i in (1, 3, 5)] if a["color"] else [255, 255, 255]
+            mapping.append({"paint_index": paint["index"], "ams_index": num - 1, "paint_color": paint["color"],
+                            "ams_color": rgb, "material_type": a["type"]})
+        return {"use_ams": True, "ams_box_mapping": mapping}
+
+    async def start_print(self, filename: str, slots=None):
         if self.state.phase not in ("idle", "finished"):
             raise RuntimeError("принтер занят")
-        if self.state.ace:
-            raise RuntimeError("запуск с ACE Pro пока не проверен — выберите слоты и запустите на экране принтера")
+        ams = self._ams(slots)
         base = {"taskid": "-1", "filename": filename, "filepath": "/", "filetype": 1, "file_key": "", "file_name": "",
-                "project_type": 1, "ams_settings": {"use_ams": False, "ams_box_mapping": []}}
+                "project_type": 1, "ams_settings": ams}
         # Прошивки отличаются. Другой вид команды пробуем ТОЛЬКО после явного отказа: при тишине печать могла начаться.
         forms = [{**base, "task_settings": {"ai_detect": 0, "camera_timelapse": 0, "auto_leveling": 1}},
-                 {**base, "task_settings": {"ai_detect": 0, "camera_timelapse": 0}},
-                 {"taskid": "-1", "filename": filename, "filetype": 1}]
+                 {**base, "task_settings": {"ai_detect": 0, "camera_timelapse": 0}}]
+        if not ams["use_ams"]:             # с ACE так нельзя: принтер сам решил бы, какой пластик взять
+            forms.append({"taskid": "-1", "filename": filename, "filetype": 1})
         for i, data in enumerate(forms):
             try:
                 await self._ask("print", "start", data, 20)

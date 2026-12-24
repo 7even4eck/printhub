@@ -12,7 +12,7 @@ import flet as ft
 from .. import VERSION, REPO, REPO_URL
 from ..config import Config, PrinterEntry
 from .. import creality
-from ..anycubic import AnycubicPrinter
+from ..anycubic import AnycubicPrinter, material_of, read_paints
 from ..camera import CameraServer
 from ..creality import CrealityPrinter
 from ..discovery import candidate_networks, describe, identify, scan
@@ -40,6 +40,7 @@ class Slot:
         self.ready_notified = False
         self.dismissed = False       # пользователь нажал «Деталь снята»
         self.view = "offline"
+        self.paints = {}             # файл → какие пластики ему нужны (знаем для загруженных отсюда)
         self.mac_tried_at = 0.0      # когда последний раз пытались узнать MAC
 
 
@@ -366,6 +367,15 @@ class PrintHubApp:
                                                [ft.TextButton("Отмена", on_click=lambda _: self.close()),
                                                 ft.FilledButton("Да", on_click=yes)]))
 
+        def ask_start(name):
+            if d.state.phase not in ("idle", "finished"):
+                self.toast("Принтер занят, новую печать пока не начать")
+            elif d.state.ace:
+                self.open_slots(slot, name, act)
+            else:
+                confirm("Начать печать?", f"«{name}» на принтере {slot.entry.title}. Стол свободен?",
+                        lambda: self.page.run_task(act, d.start_print(name), "Печать запущена"))
+
         async def load_files(_=None):
             busy.visible = True
             files_list.controls = [ft.Text("Загружаю список…", color=p["muted"])]
@@ -382,9 +392,7 @@ class PrintHubApp:
                                ft.Text(f"{f['size'] / 1e6:.1f} МБ" + (f" · слой {f['layer_h']:.2f}" if f.get("layer_h") else ""),
                                        size=11, color=p["muted"])], spacing=0, expand=True),
                     ft.IconButton(ft.Icons.PLAY_ARROW_ROUNDED, tooltip="Напечатать", icon_color=T.GREEN,
-                                  on_click=lambda _, n=f["name"]: confirm(
-                                      "Начать печать?", f"«{n}» на принтере {slot.entry.title}. Стол свободен?",
-                                      lambda: self.page.run_task(act, d.start_print(n), "Печать запущена"))),
+                                  on_click=lambda _, n=f["name"]: ask_start(n)),
                 ]), padding=ft.Padding(10, 4, 4, 4), border_radius=12, bgcolor=p["pill"])
                 for f in files] or [ft.Text("Файлов нет", color=p["muted"])]
             self.page.update()
@@ -398,11 +406,12 @@ class PrintHubApp:
             self.page.update()
             try:
                 name = await d.upload(path)
+                if d.kind == "anycubic":
+                    slot.paints[name] = await asyncio.to_thread(read_paints, path)
                 info.value = f"Файл загружен: {name}"
                 busy.visible = False
                 self.page.update()
-                confirm("Начать печать?", f"Файл «{name}» загружен на {slot.entry.title}. Начать печать сейчас? Стол свободен?",
-                        lambda: self.page.run_task(act, d.start_print(name), "Печать запущена"))
+                ask_start(name)
             except Exception as ex:
                 log.exception("Загрузка не удалась")
                 busy.visible, info.value = False, f"Загрузка не удалась: {ex}"
@@ -457,6 +466,70 @@ class PrintHubApp:
             ft.TextButton("Закрыть", on_click=lambda _: self.close())]))
         if st.online:
             self.page.run_task(load_files)
+
+    def open_slots(self, slot, name, act):
+        """Kobra с ACE: из какого слота брать пластик."""
+        d, p = slot.driver, self.pal
+        full = [a for a in d.state.ace if not a["empty"]]
+        known = slot.paints.get(name)
+        rows = ft.Column(spacing=10, tight=True)
+        warn = ft.Text(size=13, color=T.RED, weight=ft.FontWeight.W_600, visible=False)
+        start = ft.FilledButton("Напечатать")
+        picks = []
+
+        def check(_=None):
+            nums = [x.value for _, x in picks]
+            start.disabled = not all(nums)
+            bad = []
+            for paint, x in picks:
+                a = next((a for a in full if str(a["slot"]) == x.value), None)
+                need = material_of(paint["type"])
+                if a and need and material_of(a["type"]) != need:
+                    bad.append(f"файл для {need}, а в слоте {a['slot']} — {a['type']}")
+            warn.value, warn.visible = "Внимание: " + "; ".join(bad) + ". Печать может испортиться.", bool(bad)
+            if _ is not None:
+                self.page.update()
+
+        def build(paints):
+            picks.clear()
+            rows.controls = []
+            for i, paint in enumerate(paints):
+                need = material_of(paint["type"])
+                same = [a for a in full if material_of(a["type"]) == need] if need else full
+                # слот выбираем сами, только когда вариант один; иначе решает человек
+                value = str(same[0]["slot"]) if len(paints) == 1 and len(same) == 1 else None
+                box = ft.Dropdown(label="Слот" if len(paints) == 1 else f"Цвет {i + 1}" + (f" ({need})" if need else ""),
+                                  value=value, width=360, on_select=check, options=[ft.DropdownOption(
+                                      key=str(a["slot"]), text=f"Слот {a['slot']}: {a['type']}" + (" · заправлен" if a["loaded"] else ""),
+                                      leading_icon=ft.Icon(ft.Icons.CIRCLE, color=a["color"] or p["muted"])) for a in full])
+                picks.append((paint, box))
+                rows.controls.append(box)
+            check()
+
+        body = [ft.Text(f"«{name}» на принтере {slot.entry.title}", size=13, color=p["muted"])]
+        if not known:                       # файл уже был на принтере: сколько в нём цветов, принтер не говорит
+            guess = {"type": material_of(name), "color": [255, 255, 255]}
+
+            def count(e):
+                build([{"index": i, **guess} for i in range(int(e.control.value))])
+                self.page.update()
+            body.append(ft.Dropdown(label="Сколько цветов в файле", value="1", width=360, on_select=count,
+                                    options=[ft.DropdownOption(key=str(i), text=str(i)) for i in range(1, max(4, len(full)) + 1)]))
+            known = [{"index": 0, **guess}]
+        if full:
+            build(known)
+        else:
+            start.disabled = True
+            rows.controls = [ft.Text("Все слоты ACE пустые. Вставьте пластик и откройте это окно снова.")]
+        body += [rows, warn, ft.Text("Перед печатью проверьте, что стол свободен.", size=13)]
+
+        def go(_):
+            slots = [(paint, int(x.value)) for paint, x in picks]
+            self.close()
+            self.page.run_task(act, d.start_print(name, slots), "Печать запущена")
+        start.on_click = go
+        self.page.show_dialog(self._dialog("Какой пластик взять?", ft.Column(body, tight=True, spacing=12, width=380),
+                                           [ft.TextButton("Отмена", on_click=lambda _: self.close()), start]))
 
     def open_camera(self, slot):
         try:
