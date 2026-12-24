@@ -9,16 +9,34 @@ from pathlib import Path
 import flet as ft
 
 from ..camera import camera_kind
-from ..player import CameraPlayer, FlvPlayer
+from ..player import CameraPlayer, FlvPlayer, UrlPlayer
 from . import theme as T
 
 log = logging.getLogger(__name__)
 MUTED = "#A3ADA8"
 
 
+async def make_player(app, slot):
+    """(плеер, None) или (None, почему видео показать нельзя: "mjpeg" | "none")."""
+    entry, driver = slot.entry, slot.driver
+    if entry.camera == "own":
+        return UrlPlayer(entry.camera_url), None
+    if driver.kind == "anycubic":
+        loop = asyncio.get_running_loop()
+        # перед каждым подключением просим принтер включить видео; вызов идёт из потока плеера
+        return FlvPlayer(lambda: asyncio.run_coroutine_threadsafe(driver.start_camera(), loop).result(10)), None
+    kind = await asyncio.to_thread(camera_kind, entry.ip)
+    if kind == "webrtc":
+        return CameraPlayer(app.cameras.relay_url(entry)), None
+    if kind == "mjpeg":
+        return UrlPlayer(f"http://{entry.ip}:8080/?action=stream"), None
+    return None, kind
+
+
 class CameraView:
     def __init__(self, app, slot):
         entry = slot.entry
+        self.slot = slot
         self.app, self.page, self.entry, self.driver = app, app.page, entry, slot.driver
         self.player = None
         self.closed = False
@@ -49,25 +67,15 @@ class CameraView:
 
     async def loop(self):
         try:
-            if self.driver.kind == "anycubic":
-                loop = asyncio.get_running_loop()
-                # перед каждым подключением просим принтер включить видео; вызов идёт из потока плеера
-                self.player = FlvPlayer(lambda: asyncio.run_coroutine_threadsafe(self.driver.start_camera(), loop).result(10))
-                kind = "webrtc"
-            else:
-                kind = await asyncio.to_thread(camera_kind, self.entry.ip)
+            self.player, problem = await make_player(self.app, self.slot)
             if self.closed:
                 if self.player:
                     self.player.close()
                 return
-            if kind != "webrtc":
-                # старая прошивка (MJPEG) показывается через браузерное окно; или камеры нет совсем
-                self.message.value = ("У этой прошивки старый тип камеры. Откройте её через браузер" if kind == "mjpeg" else
-                                      "Камера не отвечает. Проверьте, что принтер включён и в нём есть камера")
-                self.window_btn.visible = kind == "mjpeg"
+            if problem:
+                self.message.value = "Камера не отвечает. Проверьте, что принтер включён и в нём есть камера"
                 self.root.update()
                 return
-            self.player = self.player or CameraPlayer(self.app.cameras.relay_url(self.entry))
             shown, t0, n0 = 0, time.time(), 0
             while not self.closed:
                 pl = self.player
@@ -88,7 +96,7 @@ class CameraView:
                     f = pl.frame
                     self.info.value = f"{f.width}×{f.height} · {round(fps)} кадр/с" if f and not pl.status else ""
                     self.message.value, self.message_box.visible = pl.status or " ", bool(pl.status)
-                    self.window_btn.visible = pl.failures >= 2 and self.driver.kind == "creality"
+                    self.window_btn.visible = (pl.failures >= 2 and self.driver.kind == "creality" and self.entry.camera != "own")
                     if not self.closed:
                         self.root.update()
         except Exception:

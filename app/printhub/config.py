@@ -21,6 +21,28 @@ class PrinterEntry:
     place: str = ""            # где стоит, например «Мастерская, стол у окна»
     mac: str = ""              # MAC-адрес Wi-Fi принтера (узнаём сами, показываем при наведении на карточку)
 
+    # Модули (окно «Модули»). Режимы: auto — как сообщает принтер, on — есть, off — нет, own — своё устройство
+    camera: str = "auto"
+    camera_url: str = ""       # своя камера: rtsp://… или http://…
+    light: str = "auto"
+    light_on: str = ""         # своя лампа или умная розетка: ссылки «включить» и «выключить»
+    light_off: str = ""
+
+    def modules_of(self, reported: dict, own_light=False) -> dict:
+        """Что показать на карточке: ответ принтера + решения человека."""
+        m = dict(reported)
+        if self.camera in ("on", "own"):
+            m["camera"] = True
+        elif self.camera == "off":
+            m.pop("camera", None)
+        if self.light == "own":
+            m["light"] = int(own_light)
+        elif self.light == "on":
+            m.setdefault("light", 0)
+        elif self.light == "off":
+            m.pop("light", None)
+        return m
+
     @property
     def title(self) -> str:
         return self.name or self.hostname or self.ip

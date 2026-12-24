@@ -488,9 +488,9 @@ class AnycubicPrinter:
         await self._job_cmd("stop")
 
     async def set_light(self, on: bool):
-        if self._light_type is None:
-            raise RuntimeError("у принтера нет управляемой подсветки")
-        await self._ask("light", "control", {"type": self._light_type, "status": int(on), "brightness": 100 if on else 0})
+        # принтер не назвал лампу, но человек уверен, что она есть: пробуем обычный номер
+        kind = 3 if self._light_type is None else self._light_type
+        await self._ask("light", "control", {"type": kind, "status": int(on), "brightness": 100 if on else 0})
         self.state.light = int(on)
 
     async def refresh_files(self, timeout=10.0) -> list:

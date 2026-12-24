@@ -193,6 +193,7 @@ class PrinterCard:
         self.sub_txt = ft.Text(size=13, color=p["muted"], no_wrap=True, overflow=ft.TextOverflow.ELLIPSIS, expand=True)
         self.mods = ft.Row(spacing=4, tight=True)          # значки модулей: камера, подсветка, ACE…
         self._mods_shown = None
+        self.modules = {}                                  # что показать: ответ принтера + решения человека
         self.pct_txt = ft.Text(size=34, weight=ft.FontWeight.W_700, color=p["text"])
         self.time_txt = ft.Text(size=14, color=p["muted"], no_wrap=True, overflow=ft.TextOverflow.ELLIPSIS, expand=True)
         self.noz_dot = ft.Container(width=9, height=9, border_radius=5)
@@ -257,7 +258,7 @@ class PrinterCard:
 
     def _set_modules(self, s, view):
         """Маленькие значки того, что есть у принтера. Перерисовываем, только если что-то изменилось."""
-        m = {} if view == "offline" else s.modules
+        m = self.modules
         ace = [] if view == "offline" else s.ace
         sign = repr((m, ace))
         if sign == self._mods_shown:

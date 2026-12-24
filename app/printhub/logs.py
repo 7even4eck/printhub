@@ -29,6 +29,7 @@ def setup_logging():
 
 _IP = re.compile(r"\b(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\b")
 _MAC = re.compile(r"\b[0-9A-Fa-f]{2}(?:[:-]?[0-9A-Fa-f]{2}){5}\b")
+_LOGIN = re.compile(r"(\w+://)[^/@\s\"']+@")          # rtsp://логин:пароль@камера — пароль не должен попасть в отчёт
 _GCODE = re.compile(r"[^/\\\"':;]+\.gcode(?:\.3mf)?", re.IGNORECASE)
 
 
@@ -56,8 +57,12 @@ class Anonymizer:
 
 def export_logs(dest_path: str, cfg, anonymize: bool) -> str:
     """Собирает логи + сведения о системе + настройки (без личного при anonymize) в ZIP."""
-    anon = Anonymizer([p.hostname for p in cfg.printers], [p.name for p in cfg.printers] + [p.place for p in cfg.printers]) \
+    hide = Anonymizer([p.hostname for p in cfg.printers], [p.name for p in cfg.printers] + [p.place for p in cfg.printers]) \
         if anonymize else (lambda s: s)
+
+    def anon(s):                           # пароли убираем всегда, даже без анонимизации
+        return hide(_LOGIN.sub(r"\1***@", s))
+
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         for f in sorted(logs_dir().glob("printhub.log*")):

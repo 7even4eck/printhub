@@ -86,7 +86,8 @@ def find_modules(d: dict) -> dict:
     m = {}
     if _f(d.get("video")) == 1 or _f(d.get("webrtcSupport")) == 1:
         m["camera"] = True
-    # Ender-3 V3 KE (F005) сообщает lightSw, хотя лампы в нём нет, — единственное исключение
+    # Ender-3 V3 KE (F005) сообщает lightSw и без лампы, поэтому сам не показываем. Поставили лампу —
+    # включается проверкой в окне «Модули»
     if "lightSw" in d and d.get("model") != "F005":
         m["light"] = int(_f(d["lightSw"]))
     if _f(d.get("cfsConnect")) == 1:
@@ -110,6 +111,8 @@ class CrealityPrinter:
         self._task = None
         self._stop = False
         self._files_event = asyncio.Event()
+        self._cam_port = False              # порт камеры открыт (камеру могли подключить позже)
+        self._cam_checked = 0.0
         self.fail_count = 0
 
     # ---------- соединение ----------
@@ -194,10 +197,20 @@ class CrealityPrinter:
         s.light = int(_f(d.get("lightSw"), -1))
         s.hostname, s.model = d.get("hostname", s.hostname), d.get("model", s.model)
         s.modules = find_modules(d)
+        if self._cam_port:
+            s.modules["camera"] = True
+        elif "camera" not in s.modules and time.time() - self._cam_checked > 300:
+            self._cam_checked = time.time()
+            self._cam_task = asyncio.get_running_loop().create_task(self._look_for_camera())
         s.selftest = int(_f(d.get("withSelfTest")))
         s.error = (d.get("err") or {}).get("errcode", 0) if isinstance(d.get("err"), dict) else 0
         s.updated = time.time()
         self._emit()
+
+    async def _look_for_camera(self):
+        """Раз в 5 минут проверяем, не подключили ли камеру к принтеру, который о ней не говорит."""
+        from .camera import camera_kind
+        self._cam_port = await asyncio.to_thread(camera_kind, self.ip) != "none"
 
     def _emit(self):
         if self.on_change:

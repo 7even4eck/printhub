@@ -5,7 +5,9 @@ import logging
 import time
 import urllib.request
 import webbrowser
+from dataclasses import replace
 from datetime import datetime
+from types import SimpleNamespace
 
 import flet as ft
 
@@ -21,7 +23,7 @@ from ..netinfo import mac_for
 from ..notify import system_notify
 from ..paths import data_dir, is_portable, assets_dir
 from . import theme as T
-from .camera_view import CameraView
+from .camera_view import CameraView, make_player
 from .card import PrinterCard, fmt_time
 
 log = logging.getLogger("printhub.ui")
@@ -41,7 +43,17 @@ class Slot:
         self.dismissed = False       # пользователь нажал «Деталь снята»
         self.view = "offline"
         self.paints = {}             # файл → какие пластики ему нужны (знаем для загруженных отсюда)
+        self.own_light = False       # своя лампа: что мы включали в последний раз
         self.mac_tried_at = 0.0      # когда последний раз пытались узнать MAC
+
+
+    def modules(self) -> dict:
+        """Модули для карточки. Свои камера и лампа видны, даже когда сам принтер выключен."""
+        st = self.driver.state if self.driver else None
+        m = self.entry.modules_of(st.modules if st and st.online else {}, self.own_light)
+        if not (st and st.online):
+            m = {k: v for k, v in m.items() if getattr(self.entry, k, "") == "own"}
+        return m
 
 
 class PrintHubApp:
@@ -126,6 +138,7 @@ class PrintHubApp:
     def _make_card(self, slot: Slot):
         slot.card = PrinterCard(slot.entry, self.pal, self.open_printer, self.open_rename, self.cfg.settings,
                                 self.copy_text, self.on_module)
+        slot.card.modules = slot.modules()
         if slot.driver and slot.driver.state:
             slot.card.apply(slot.driver.state, slot.view, self.cfg.settings.ready_temp, time.time())
             slot.card.draw(time.time())
@@ -192,6 +205,7 @@ class PrintHubApp:
             slot.mac_tried_at = time.time()
             self._bg(self.find_mac(slot))
         if slot.card:
+            slot.card.modules = slot.modules()
             slot.card.apply(st, view, self.cfg.settings.ready_temp, time.time())
             slot.card.draw(time.time())
             try:
@@ -426,10 +440,10 @@ class PrintHubApp:
             controls.append(ft.OutlinedButton("Стоп", icon=ft.Icons.STOP, on_click=lambda _: confirm(
                 "Остановить печать?", "Печать будет прервана, продолжить её будет нельзя.",
                 lambda: self.page.run_task(act, d.stop(), "Стоп отправлен"))))
-        if st.modules.get("camera"):
+        if slot.modules().get("camera"):
             controls.append(ft.FilledTonalButton("Камера", icon=ft.Icons.VIDEOCAM_OUTLINED, on_click=lambda _: self.open_camera(slot)))
-        light = ft.Switch(label="Подсветка", value=st.light == 1, disabled=st.light < 0,
-                          on_change=lambda e: self.page.run_task(act, d.set_light(e.control.value), "Готово"))
+        light = ft.Switch(label="Подсветка", value=slot.modules().get("light") == 1,
+                          on_change=lambda e: self.page.run_task(act, self.set_light(slot, e.control.value), "Готово"))
         if slot.job_done and slot.view in ("ready", "cool"):
             def dismiss(_):
                 slot.job_done, slot.dismissed = False, True
@@ -443,7 +457,7 @@ class PrintHubApp:
             ft.Text(f"Сопло {card.noz_txt.value}   Стол {card.bed_txt.value}", size=14),
             ft.Text(st.file or "", size=13, color=p["muted"], no_wrap=True, overflow=ft.TextOverflow.ELLIPSIS),
         ], spacing=4)
-        light.visible = "light" in st.modules
+        light.visible = "light" in slot.modules()
         ace = ft.Row([ft.Container(ft.Row([
             ft.Container(width=14, height=14, border_radius=7, bgcolor=a["color"] or None, border=ft.Border.all(1, p["muted"])),
             ft.Text(f"{a['slot']}: " + ("пусто" if a["empty"] else a["type"]), size=12,
@@ -459,6 +473,7 @@ class PrintHubApp:
             info,
         ], tight=True, spacing=10, width=460, scroll=ft.ScrollMode.AUTO)
         self.page.show_dialog(self._dialog(slot.entry.title, content, [
+            ft.TextButton("Модули", icon=ft.Icons.EXTENSION_OUTLINED, on_click=lambda _: self.open_modules(slot)),
             ft.TextButton("Удалить из списка", on_click=lambda _: confirm(
                 "Убрать принтер?", "Принтер исчезнет из PrintHub (сам принтер не изменится). Вернуть можно через «Добавить принтер».",
                 lambda: self.remove_slot(slot))),
@@ -474,11 +489,160 @@ class PrintHubApp:
         elif what == "light":
             async def toggle():
                 try:
-                    await slot.driver.set_light(slot.driver.state.modules.get("light") != 1)
+                    await self.set_light(slot, slot.modules().get("light") != 1)
                 except Exception as ex:
                     log.exception("Подсветка не переключилась")
                     self.toast(f"Не получилось: {ex}")
             self._bg(toggle())
+
+    async def set_light(self, slot, on: bool):
+        e = slot.entry
+        if e.light != "own":
+            await slot.driver.set_light(on)
+            return
+        url = e.light_on if on else e.light_off
+        if not url:
+            raise RuntimeError("не указана ссылка для " + ("включения" if on else "выключения"))
+
+        def call():
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with opener.open(url, timeout=5) as r:
+                r.read(1000)
+        try:
+            await asyncio.to_thread(call)
+        except Exception as ex:                      # ссылку с возможным паролем в сообщение не включаем
+            raise RuntimeError(f"лампа не ответила ({type(ex).__name__})") from None
+        slot.own_light = on
+        if isinstance(slot, Slot):                   # при проверке в окне «Модули» карточку не трогаем
+            self.on_state(slot, slot.driver.state)
+
+    def open_modules(self, slot):
+        """Что стоит на принтере. Обычно всё находится само; здесь можно проверить, поправить или добавить своё."""
+        e, p = slot.entry, self.pal
+        seen = slot.driver.state.modules
+
+        def pick(what, value, own):
+            return ft.Dropdown(value=value, width=400, on_select=lambda _: refresh(), options=[
+                ft.DropdownOption(key="auto", text="Определять самому" + (" (сейчас есть)" if what in seen else " (сейчас нет)")),
+                ft.DropdownOption(key="on", text="Есть"), ft.DropdownOption(key="off", text="Нет"),
+                ft.DropdownOption(key="own", text=own)])
+
+        cam, lamp = pick("camera", e.camera, "Своя камера по адресу"), pick("light", e.light, "Своя лампа или умная розетка")
+        cam_url = ft.TextField(label="Адрес камеры", value=e.camera_url, hint_text="rtsp://192.168.1.60/stream или http://…")
+        on_url = ft.TextField(label="Ссылка «включить»", value=e.light_on, hint_text="http://192.168.1.70/relay/0?turn=on")
+        off_url = ft.TextField(label="Ссылка «выключить»", value=e.light_off, hint_text="http://192.168.1.70/relay/0?turn=off")
+        cam_res, lamp_res = ft.Text(size=13, color=p["muted"]), ft.Text(size=13, color=p["muted"])
+        cam_btn, lamp_btn = ft.OutlinedButton("Проверить камеру"), ft.OutlinedButton("Проверить лампу")
+        ask = ft.Row([ft.Text("Лампа мигнула?", weight=ft.FontWeight.W_600),
+                      ft.FilledButton("Да", on_click=lambda _: answer(True)), ft.OutlinedButton("Нет", on_click=lambda _: answer(False))],
+                     visible=False, spacing=8)
+
+        def refresh(update=True):
+            cam_url.visible = cam.value == "own"
+            on_url.visible = off_url.visible = lamp.value == "own"
+            cam_btn.visible, lamp_btn.visible = cam.value != "off", lamp.value != "off"
+            if update:
+                self.page.update()
+
+        def draft():
+            """Запись с тем, что сейчас введено в окне: проверяем её, не трогая сохранённую."""
+            return replace(e, camera=cam.value, camera_url=cam_url.value.strip(), light=lamp.value,
+                           light_on=on_url.value.strip(), light_off=off_url.value.strip())
+
+        def problem(x):
+            if x.camera == "own" and not x.camera_url.lower().startswith(("rtsp://", "rtsps://", "http://", "https://")):
+                return cam_res, "Адрес камеры должен начинаться с rtsp:// или http://"
+            if x.light == "own" and not all(u.lower().startswith(("http://", "https://")) for u in (x.light_on, x.light_off)):
+                return lamp_res, "Нужны две ссылки, обе начинаются с http://"
+            return None
+
+        async def test_cam(_):
+            x = draft()
+            bad = problem(replace(x, light="auto"))
+            cam_res.value = bad[1] if bad else "Проверяю, до 25 секунд…"
+            cam_btn.disabled = not bad
+            self.page.update()
+            if bad:
+                return
+            player = None
+            try:
+                player, _why = await make_player(self, SimpleNamespace(entry=x, driver=slot.driver))
+                end = time.time() + 25
+                while player and not player.count and player.failures < 2 and time.time() < end:
+                    await asyncio.sleep(0.2)
+                ok = bool(player and player.count)
+                if ok:
+                    cam_res.value = f"✓ Камера работает, {player.frame.width}×{player.frame.height}"
+                    if cam.value in ("auto", "on"):
+                        cam.value = "auto" if "camera" in seen else "on"
+                else:
+                    cam_res.value = "✗ Видео нет. " + ("Проверьте адрес: он должен открываться и в других программах"
+                                                      if x.camera == "own" else "Проверьте, что камера подключена и принтер включён")
+            except Exception as ex:
+                log.warning("Проверка камеры: %s", type(ex).__name__)
+                cam_res.value = "✗ Проверить не получилось"
+            finally:
+                if player:
+                    await asyncio.to_thread(player.close)
+            cam_btn.disabled = False
+            refresh()
+
+        async def test_lamp(_):
+            x = draft()
+            bad = problem(replace(x, camera="auto"))
+            if bad:
+                bad[0].value = bad[1]
+                self.page.update()
+                return
+            lamp_btn.disabled, ask.visible, lamp_res.value = True, False, "Смотрите на лампу: сейчас мигнёт…"
+            self.page.update()
+            was = slot.modules().get("light") == 1
+            probe = SimpleNamespace(entry=x, driver=slot.driver, own_light=was)
+            sent = 0
+            try:
+                for state in (not was, was):
+                    await self.set_light(probe, state)
+                    sent += 1
+                    await asyncio.sleep(2)
+                lamp_res.value, ask.visible = "", True
+            except Exception as ex:
+                lamp_res.value = f"✗ Не получилось: {ex}"
+                if sent:                                  # вернуть как было
+                    lamp_res.value += ". Проверьте, в каком положении осталась лампа"
+            lamp_btn.disabled = False
+            self.page.update()
+
+        def answer(yes):
+            ask.visible = False
+            if lamp.value != "own":
+                lamp.value = ("auto" if "light" in seen else "on") if yes else "off"
+            lamp_res.value = "✓ Лампа работает" if yes else (
+                "Проверьте ссылки и питание лампы" if lamp.value == "own" else "Понял, значок лампы показывать не буду")
+            refresh()
+
+        def save(_):
+            x = draft()
+            bad = problem(x)
+            if bad:
+                bad[0].value = bad[1]
+                self.page.update()
+                return
+            e.camera, e.camera_url, e.light, e.light_on, e.light_off = x.camera, x.camera_url, x.light, x.light_on, x.light_off
+            self.cfg.save()
+            self.close()
+            self.close()                                 # и окно принтера: кнопки в нём уже старые
+            self.on_state(slot, slot.driver.state)
+            self.toast("Модули сохранены")
+
+        cam_btn.on_click = lambda ev: self._bg(test_cam(ev))
+        lamp_btn.on_click = lambda ev: self._bg(test_lamp(ev))
+        refresh(update=False)
+        self.page.show_dialog(self._dialog(f"Модули: {e.title}", ft.Column([
+            ft.Text("Поставили на принтер что-то новое? Нажмите «Проверить».", size=13, color=p["muted"]),
+            ft.Text("Камера", weight=ft.FontWeight.W_600), cam, cam_url, ft.Row([cam_btn]), cam_res,
+            ft.Text("Подсветка", weight=ft.FontWeight.W_600), lamp, on_url, off_url, ft.Row([lamp_btn]), lamp_res, ask,
+        ], tight=True, spacing=10, width=420, scroll=ft.ScrollMode.AUTO),
+            [ft.TextButton("Отмена", on_click=lambda _: self.close()), ft.FilledButton("Сохранить", on_click=save)]))
 
     def open_slots(self, slot, name, act):
         """Kobra с ACE: из какого слота брать пластик."""

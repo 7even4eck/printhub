@@ -116,6 +116,7 @@ def h264_packets(r):
 class CameraPlayer:
     """Один просмотр: go2rtc + расшифровка в отдельном потоке. Свежий кадр всегда в self.frame."""
     needs_go2rtc = True
+    log_details = True
 
     def __init__(self, relay_url: str):
         self.relay_url = relay_url
@@ -155,7 +156,8 @@ class CameraPlayer:
             except Exception as e:
                 if self._stop.is_set():
                     break
-                log.warning("Камера: %s: %s", type(e).__name__, e)
+                # адрес своей камеры может содержать пароль — в журнал его не пишем
+                log.warning("Камера: %s: %s", type(e).__name__, e if self.log_details else "подробности скрыты")
             finally:
                 self._kill()
             if self._stop.is_set():
@@ -284,4 +286,32 @@ class FlvPlayer(CameraPlayer):
                     continue
                 for f in frames:
                     self._show(f)
+        raise EOFError("поток закончился")
+
+
+class UrlPlayer(CameraPlayer):
+    """Своя камера по адресу: RTSP, MJPEG, FLV, HLS — всё, что понимает FFmpeg."""
+    needs_go2rtc = False
+    log_details = False
+
+    def __init__(self, url):
+        self.url = url
+        super().__init__("")
+
+    def _kill(self):
+        pass                                    # поток сам выйдет: чтение ограничено 10 секундами
+
+    def _prepare_and_play(self):
+        import av
+        self.status = "Подключаюсь к камере…"
+        opts = {"fflags": "nobuffer", "flags": "low_delay"}
+        if self.url.lower().startswith("rtsp"):
+            opts["rtsp_transport"] = "tcp"
+        with av.open(self.url, options=opts, timeout=(10, 10)) as c:
+            st = c.streams.video[0]
+            st.codec_context.thread_type = "NONE"
+            for f in c.decode(st):
+                if self._stop.is_set():
+                    return
+                self._show(f)
         raise EOFError("поток закончился")
