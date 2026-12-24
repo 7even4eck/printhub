@@ -125,7 +125,7 @@ class PrintHubApp:
 
     def _make_card(self, slot: Slot):
         slot.card = PrinterCard(slot.entry, self.pal, self.open_printer, self.open_rename, self.cfg.settings,
-                                self.copy_text)
+                                self.copy_text, self.on_module)
         if slot.driver and slot.driver.state:
             slot.card.apply(slot.driver.state, slot.view, self.cfg.settings.ready_temp, time.time())
             slot.card.draw(time.time())
@@ -426,7 +426,7 @@ class PrintHubApp:
             controls.append(ft.OutlinedButton("Стоп", icon=ft.Icons.STOP, on_click=lambda _: confirm(
                 "Остановить печать?", "Печать будет прервана, продолжить её будет нельзя.",
                 lambda: self.page.run_task(act, d.stop(), "Стоп отправлен"))))
-        if (slot.entry.model or st.model) != "F005":          # F005 — Ender-3 V3 KE, камеры в нём нет
+        if st.modules.get("camera"):
             controls.append(ft.FilledTonalButton("Камера", icon=ft.Icons.VIDEOCAM_OUTLINED, on_click=lambda _: self.open_camera(slot)))
         light = ft.Switch(label="Подсветка", value=st.light == 1, disabled=st.light < 0,
                           on_change=lambda e: self.page.run_task(act, d.set_light(e.control.value), "Готово"))
@@ -443,8 +443,7 @@ class PrintHubApp:
             ft.Text(f"Сопло {card.noz_txt.value}   Стол {card.bed_txt.value}", size=14),
             ft.Text(st.file or "", size=13, color=p["muted"], no_wrap=True, overflow=ft.TextOverflow.ELLIPSIS),
         ], spacing=4)
-        if d.kind == "anycubic" and st.light < 0:
-            light.visible = False                          # у этой модели лампы нет
+        light.visible = "light" in st.modules
         ace = ft.Row([ft.Container(ft.Row([
             ft.Container(width=14, height=14, border_radius=7, bgcolor=a["color"] or None, border=ft.Border.all(1, p["muted"])),
             ft.Text(f"{a['slot']}: " + ("пусто" if a["empty"] else a["type"]), size=12,
@@ -466,6 +465,20 @@ class PrintHubApp:
             ft.TextButton("Закрыть", on_click=lambda _: self.close())]))
         if st.online:
             self.page.run_task(load_files)
+
+    def on_module(self, card, what):
+        """Нажали на значок модуля прямо на карточке."""
+        slot = next(s for s in self.slots if s.card is card)
+        if what == "camera":
+            self.open_camera(slot)
+        elif what == "light":
+            async def toggle():
+                try:
+                    await slot.driver.set_light(slot.driver.state.modules.get("light") != 1)
+                except Exception as ex:
+                    log.exception("Подсветка не переключилась")
+                    self.toast(f"Не получилось: {ex}")
+            self._bg(toggle())
 
     def open_slots(self, slot, name, act):
         """Kobra с ACE: из какого слота брать пластик."""

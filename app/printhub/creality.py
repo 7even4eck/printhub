@@ -42,6 +42,9 @@ class PrinterState:
     error: int = 0
     updated: float = 0.0
     note: str = ""             # подсказка на карточке, когда нет связи («Включите LAN-режим»)
+    # Дополнительные модули, о которых сообщил сам принтер (значки на карточке). Нет ключа — нет модуля:
+    # camera, light (0/1), usb, cfs, chamber (температура внутри корпуса, °C)
+    modules: dict = field(default_factory=dict)
     ace: list = field(default_factory=list)   # слоты ACE Pro (Anycubic): [{"slot","type","color","empty","loaded"}]
 
 
@@ -76,6 +79,21 @@ def _phase(d: dict) -> str:
             return "prepare"
         return "printing"
     return "idle"
+
+
+def find_modules(d: dict) -> dict:
+    """Что есть у принтера. Смотрим на его ответы, а не на название модели: модуль могли подключить позже."""
+    m = {}
+    if _f(d.get("video")) == 1 or _f(d.get("webrtcSupport")) == 1:
+        m["camera"] = True
+    # Ender-3 V3 KE (F005) сообщает lightSw, хотя лампы в нём нет, — единственное исключение
+    if "lightSw" in d and d.get("model") != "F005":
+        m["light"] = int(_f(d["lightSw"]))
+    if _f(d.get("cfsConnect")) == 1:
+        m["cfs"] = True
+    if _f(d.get("boxTemp")) > 0:             # у открытых принтеров здесь всегда 0
+        m["chamber"] = round(_f(d["boxTemp"]))
+    return m
 
 
 class CrealityPrinter:
@@ -175,6 +193,7 @@ class CrealityPrinter:
         s.layer, s.total_layers = int(_f(d.get("layer"))), int(_f(d.get("TotalLayer")))
         s.light = int(_f(d.get("lightSw"), -1))
         s.hostname, s.model = d.get("hostname", s.hostname), d.get("model", s.model)
+        s.modules = find_modules(d)
         s.selftest = int(_f(d.get("withSelfTest")))
         s.error = (d.get("err") or {}).get("errcode", 0) if isinstance(d.get("err"), dict) else 0
         s.updated = time.time()

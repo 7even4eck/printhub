@@ -200,6 +200,7 @@ class AnycubicPrinter:
         self._waiters: list = []           # [(тип, действие, future)]
         self._last_msg = 0.0
         self._light_type = None
+        self._fitted = None                # ответ «что подключено»: {"camera": 1, "multiColorBox": 1, "udisk": 0}
         self._ace_known = False            # принтер уже ответил, есть ли у него ACE
 
     # ---------- соединение ----------
@@ -335,6 +336,7 @@ class AnycubicPrinter:
                 slow = now
                 self._send("multiColorBox", "getInfo", {})
                 self._send("light", "query", {})
+                self._send("peripherie", "query", {})          # так это слово пишет сама прошивка
             await asyncio.sleep(2 if self._seen_job or self.state.nozzle > 50 else 4)
 
     # ---------- обмен ----------
@@ -388,6 +390,8 @@ class AnycubicPrinter:
         elif kind == "multiColorBox" and action == "getInfo" and not failed:
             self._ace_known = True
             self.state.ace = parse_ace(data.get("multi_color_box"))
+        elif kind == "peripherie" and data and not failed:
+            self._fitted = data
         elif kind == "light" and action == "query" and not failed:
             lights = data.get("lights") or []
             self._light_type = lights[0].get("type") if lights else None
@@ -432,8 +436,20 @@ class AnycubicPrinter:
         elif s.phase != "finished" or d.get("state") != "free":
             s.phase = "idle" if d.get("state") in ("free", None) else "prepare"
             self.job = {}
+        s.modules = self._modules()
         s.updated = time.time()
         self._emit()
+
+    def _modules(self) -> dict:
+        m, fit = {}, self._fitted
+        # адрес видео принтер сообщает и без камеры, поэтому главнее ответ «что подключено»
+        if _f(fit.get("camera")) == 1 if fit and "camera" in fit else (self.info.get("urls") or {}).get("rtspUrl"):
+            m["camera"] = True
+        if self._light_type is not None:
+            m["light"] = int(self.state.light == 1)
+        if fit and _f(fit.get("udisk")) == 1:
+            m["usb"] = True
+        return m
 
     def _fill_job(self, j: dict):
         s = self.state

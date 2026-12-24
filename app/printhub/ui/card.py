@@ -85,7 +85,7 @@ def fill(color, blur=None):
 class PrinterCard:
     """Обычный Python-класс; сам элемент интерфейса — self.root."""
 
-    def __init__(self, entry, pal, on_open, on_rename, settings, on_copy=None):
+    def __init__(self, entry, pal, on_open, on_rename, settings, on_copy=None, on_module=None):
         self.entry = entry
         self.pal = pal
         self.settings = settings
@@ -95,6 +95,7 @@ class PrinterCard:
         self.mac_failed = False      # MAC узнать не удалось (например, принтер за другим роутером)
         self._view_t0 = 0.0
         self._build()
+        self.on_module = on_module or (lambda card, what: None)
         self.on_copy = on_copy or (lambda text, what: None)
         self.root = ft.Container(content=self.stack, width=W, height=H, on_click=lambda e: on_open(self),
                                  border_radius=30, on_hover=self._on_hover)
@@ -189,7 +190,9 @@ class PrinterCard:
         preview = ft.Container(ft.Stack([self.ghost, self.fill_clip, self.idle_img], width=150, height=120),
                                height=124, border_radius=18, bgcolor=p["well"], alignment=ft.Alignment.CENTER)
         self.file_txt = ft.Text(size=14, weight=ft.FontWeight.W_600, color=p["text"], no_wrap=True, overflow=ft.TextOverflow.ELLIPSIS)
-        self.sub_txt = ft.Text(size=13, color=p["muted"], no_wrap=True, overflow=ft.TextOverflow.ELLIPSIS)
+        self.sub_txt = ft.Text(size=13, color=p["muted"], no_wrap=True, overflow=ft.TextOverflow.ELLIPSIS, expand=True)
+        self.mods = ft.Row(spacing=4, tight=True)          # значки модулей: камера, подсветка, ACE…
+        self._mods_shown = None
         self.pct_txt = ft.Text(size=34, weight=ft.FontWeight.W_700, color=p["text"])
         self.time_txt = ft.Text(size=14, color=p["muted"], no_wrap=True, overflow=ft.TextOverflow.ELLIPSIS, expand=True)
         self.noz_dot = ft.Container(width=9, height=9, border_radius=5)
@@ -203,7 +206,7 @@ class PrinterCard:
         temps = ft.Row([tile("Сопло", ft.Row([self.noz_dot, self.noz_txt], spacing=6)),
                         tile("Стол", ft.Row([self.bed_txt]))], spacing=10)
         content = ft.Container(
-            ft.Column([header, preview, ft.Column([self.file_txt, self.sub_txt], spacing=2),
+            ft.Column([header, preview, ft.Column([self.file_txt, ft.Row([self.sub_txt, self.mods], spacing=6, height=26)], spacing=2),
                        ft.Row([self.pct_txt, self.time_txt], spacing=10, vertical_alignment=ft.CrossAxisAlignment.END),
                        temps], spacing=12),
             left=0, top=0, width=W, height=H, padding=ft.Padding(28, 22, 28, 60))
@@ -230,7 +233,7 @@ class PrinterCard:
         self.base_shapes = [self.track, self.line, self.glint]
         self.head_shapes = [self.glow, self.shimmer, self.steam, self.fin1, self.fin2, self.neck, self.block, self.nozzle, self.drop]
         self._head_shown = False
-        self.canvas = cv.Canvas(list(self.base_shapes), width=W, height=H, left=0, top=0)
+        self.canvas = cv.Canvas(list(self.base_shapes), width=W, height=H)
         # плашка с IP и MAC: видна, только пока курсор над карточкой; нажатие копирует
         ip_chip, self.ip_val = self._net_chip("IP")
         mac_chip, self.mac_val = self._net_chip("MAC")
@@ -239,7 +242,10 @@ class PrinterCard:
             left=28, right=28, top=92, padding=8, border_radius=18, visible=False,
             bgcolor=p["glass_solid"], border=ft.Border.all(1, p["edge"]),
             shadow=ft.BoxShadow(blur_radius=18, color=p["shadow"], offset=ft.Offset(0, 6)))
-        self.stack = ft.Stack([self.glass, content, self.ready_box, self.canvas, self.net_box], width=W, height=H)
+        # линия печати нарисована поверх всего, но нажатия пропускает к кнопкам под собой
+        line_layer = ft.Container(self.canvas, left=0, top=0, width=W, height=H, ignore_interactions=True)
+        self.ready_box.ignore_interactions = True
+        self.stack = ft.Stack([self.glass, content, self.ready_box, line_layer, self.net_box], width=W, height=H)
 
     # ---------- данные ----------
     def set_entry_texts(self):
@@ -249,6 +255,43 @@ class PrinterCard:
         model = model.removeprefix("Anycubic ")      # иначе место принтера не помещается
         self.place_txt.value = f"{model} · {e.place or 'место не указано'}"
 
+    def _set_modules(self, s, view):
+        """Маленькие значки того, что есть у принтера. Перерисовываем, только если что-то изменилось."""
+        m = {} if view == "offline" else s.modules
+        ace = [] if view == "offline" else s.ace
+        sign = repr((m, ace))
+        if sign == self._mods_shown:
+            return
+        self._mods_shown, p, out = sign, self.pal, []
+
+        def badge(content, tip, what=None, pad=5):
+            out.append(ft.Container(content, height=24, padding=ft.Padding(pad, 4, pad, 4), border_radius=8, bgcolor=p["pill"],
+                                    tooltip=tip, ink=bool(what),
+                                    on_click=(lambda e, w=what: self.on_module(self, w)) if what else None))
+
+        def icon(name, color=None):
+            return ft.Icon(name, size=15, color=color or p["muted"])
+
+        if ace:
+            tip = "ACE Pro\n" + "\n".join(
+                f"Слот {a['slot']}: " + ("пусто" if a["empty"] else a["type"] + (" (заправлен)" if a["loaded"] else "")) for a in ace)
+            badge(ft.Row([ft.Container(width=9, height=9, border_radius=5, bgcolor=None if a["empty"] else a["color"] or p["muted"],
+                                       border=ft.Border.all(1, p["muted"])) for a in ace[:8]], spacing=3, tight=True), tip, pad=6)
+        if m.get("cfs"):
+            badge(icon(ft.Icons.PALETTE_OUTLINED), "Подключён блок катушек CFS")
+        if m.get("chamber"):
+            badge(ft.Row([icon(ft.Icons.THERMOSTAT), ft.Text(f"{m['chamber']}°", size=11, color=p["muted"])], spacing=1, tight=True),
+                  f"Температура внутри корпуса: {m['chamber']}°")
+        if m.get("usb"):
+            badge(icon(ft.Icons.USB), "Вставлена флешка")
+        if "light" in m:
+            on = m["light"] == 1
+            badge(icon(ft.Icons.LIGHTBULB if on else ft.Icons.LIGHTBULB_OUTLINE, T.YELLOW if on else None),
+                  "Подсветка включена. Нажмите, чтобы выключить" if on else "Подсветка выключена. Нажмите, чтобы включить", "light")
+        if m.get("camera"):
+            badge(icon(ft.Icons.VIDEOCAM_OUTLINED, T.GREEN), "Открыть камеру", "camera")
+        self.mods.controls = out
+
     def apply(self, state, view: str, ready_temp: int, now: float):
         """Обновить тексты по свежему состоянию принтера (раз в ~секунду)."""
         if view != self.view:
@@ -256,6 +299,7 @@ class PrinterCard:
         self.state, self.view = state, view
         s, p = state, self.pal
         self.set_entry_texts()
+        self._set_modules(s, view)
         labels = {
             "heat": ("Подготовка", T.YELLOW), "print": ("Печатает", T.GREEN_LIGHT), "pause": ("Пауза", T.YELLOW),
             "stopping": ("Остановка", T.YELLOW), "done": ("Готово", T.GREEN_LIGHT), "cool": ("Остывает", T.SKY),
