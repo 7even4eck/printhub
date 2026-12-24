@@ -45,6 +45,15 @@ class PrinterState:
     # Дополнительные модули, о которых сообщил сам принтер (значки на карточке). Нет ключа — нет модуля:
     # camera, light (0/1), usb, cfs, chamber (температура внутри корпуса, °C)
     modules: dict = field(default_factory=dict)
+    # Для панели управления
+    pos: tuple = ()            # (x, y, z), мм; пусто — принтер не сообщил
+    homed: str = ""            # какие оси прошли хоуминг: "XYZ"
+    homing: bool = False
+    max_nozzle: int = 300
+    max_bed: int = 100
+    fans: dict = field(default_factory=dict)      # {"model": 40, "case": 0, "side": 0}, %
+    speed: int = 100           # Creality — проценты; Kobra — режим 1…3
+    flow: int = 100
     ace: list = field(default_factory=list)   # слоты ACE Pro (Anycubic): [{"slot","type","color","empty","loaded"}]
 
 
@@ -97,8 +106,21 @@ def find_modules(d: dict) -> dict:
     return m
 
 
+def parse_axes(text) -> dict:
+    """«X:219.00 Y:113.50 Z:125.53» → {"X": 219.0, "Y": 113.5, "Z": 125.53}."""
+    res = {}
+    for part in str(text or "").split():
+        k, _, v = part.partition(":")
+        if k in ("X", "Y", "Z") and v:
+            res[k] = _f(v)
+    return res
+
+
 class CrealityPrinter:
     kind = "creality"
+    steps = (0.1, 1, 10, 50)          # шаги перемещения, мм
+    can_extrude = True                # подача пластика любой длины
+    speed_modes = None                # скорость задаётся в процентах
 
     def __init__(self, ip: str, on_change=None):
         self.ip = ip
@@ -202,6 +224,15 @@ class CrealityPrinter:
         elif "camera" not in s.modules and time.time() - self._cam_checked > 300:
             self._cam_checked = time.time()
             self._cam_task = asyncio.get_running_loop().create_task(self._look_for_camera())
+        pos = parse_axes(d.get("curPosition"))
+        s.pos = tuple(pos[k] for k in "XYZ") if len(pos) == 3 else ()
+        s.homed = "".join(k for k, v in parse_axes(d.get("autohome")).items() if v == 1)
+        s.homing = int(_f(d.get("deviceState"))) == 7
+        s.max_nozzle, s.max_bed = int(_f(d.get("maxNozzleTemp")) or 300), int(_f(d.get("maxBedTemp")) or 100)
+        s.speed, s.flow = int(_f(d.get("curFeedratePct"), 100)), int(_f(d.get("curFlowratePct"), 100))
+        s.fans = {"model": int(_f(d.get("modelFanPct")))}
+        if "chamber" in s.modules:               # у открытых принтеров вентиляторов корпуса нет
+            s.fans.update(case=int(_f(d.get("caseFanPct"))), side=int(_f(d.get("auxiliaryFanPct"))))
         s.selftest = int(_f(d.get("withSelfTest")))
         s.error = (d.get("err") or {}).get("errcode", 0) if isinstance(d.get("err"), dict) else 0
         s.updated = time.time()
@@ -261,6 +292,76 @@ class CrealityPrinter:
 
     async def set_light(self, on: bool):
         await self._set(lightSw=1 if on else 0)
+
+    # ---------- ручное управление ----------
+    async def gcode(self, *lines):
+        for ln in lines:
+            await self._set(gcodeCmd=ln)
+            await asyncio.sleep(0.15)
+
+    async def poll_manual(self):
+        """Свежие положение и хоуминг: сам принтер присылает их редко."""
+        if self._ws:
+            await self._ws.send(json.dumps({"method": "get", "params": {"ReqPrinterPara": 1}}))
+
+    async def _until(self, test, timeout, text):
+        end = time.time() + timeout
+        while time.time() < end:
+            if not self.state.online:
+                raise ConnectionError("Нет связи с принтером")
+            if test():
+                return
+            await self.poll_manual()
+            await asyncio.sleep(0.5)
+        raise TimeoutError(text)
+
+    async def home(self):
+        for axes, need, limit in (("X Y", "XY", 60), ("Z", "XYZ", 150)):
+            self.raw.pop("autohome", None)         # ждём свежий ответ, а не прошлый хоуминг
+            self.state.homed = ""
+            await self._set(autohome=axes)
+            await asyncio.sleep(1.5)
+            await self._until(lambda n=need: set(n) <= set(self.state.homed) and not self.state.homing, limit,
+                              f"хоуминг {axes} не подтверждён, посмотрите на принтер")
+
+    async def jog(self, axis: str, mm: float):
+        # старое положение обманет и проверку движения, и защиту от удара в стол — сначала спрашиваем свежее
+        self.raw.pop("curPosition", None)
+        self.state.pos = ()
+        await self._until(lambda: self.state.pos, 5, "принтер не сообщил своё положение, двигать не буду")
+        i, before = "XYZ".index(axis), self.state.pos
+        if axis == "Z" and before[2] + mm < 0:
+            raise RuntimeError("сопло упрётся в стол")
+        # свои «скобки» SAVE/RESTORE: режим координат принтера после команды остаётся прежним
+        await self.gcode("SAVE_GCODE_STATE NAME=PRINTHUB", "G91", f"G1 {axis}{mm:g} F{600 if axis == 'Z' else 3000}",
+                         "RESTORE_GCODE_STATE NAME=PRINTHUB")
+        want = abs(mm) * 0.5
+        await self._until(lambda: self.state.pos and before and abs(self.state.pos[i] - before[i]) >= want,
+                          abs(mm) / (10 if axis == "Z" else 50) + 5, "принтер не сдвинулся: возможно, это край или он не принял команду")
+
+    async def motors_off(self):
+        await self.gcode("M84")
+
+    async def set_nozzle(self, t: int):
+        await self._set(nozzleTempControl=int(t))
+
+    async def set_bed(self, t: int):
+        await self._set(bedTempControl={"num": 0, "val": int(t)})
+
+    async def set_fan(self, name: str, pct: int):
+        await self.gcode(f"M106 P{('model', 'case', 'side').index(name)} S{round(255 * pct / 100)}")
+
+    async def set_speed(self, v: int):
+        await self._set(setFeedratePct=int(v))
+
+    async def set_flow(self, v: int):
+        await self._set(setFlowratePct=int(v))
+
+    async def extrude(self, mm: float, speed: float = 5.0):
+        """mm > 0 — выдавить, < 0 — втянуть; speed — мм/с."""
+        await self.gcode("SAVE_GCODE_STATE NAME=PRINTHUB", "M83", f"G1 E{mm:g} F{speed * 60:g}",
+                         "RESTORE_GCODE_STATE NAME=PRINTHUB")
+        await asyncio.sleep(abs(mm) / speed)
 
     async def refresh_files(self, timeout=8.0) -> list:
         self._files_event.clear()

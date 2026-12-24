@@ -18,12 +18,14 @@ from ..anycubic import AnycubicPrinter, material_of, read_paints
 from ..camera import CameraServer
 from ..creality import CrealityPrinter
 from ..discovery import candidate_networks, describe, identify, scan
+from .. import manual
 from ..logs import export_logs
 from ..netinfo import mac_for
 from ..notify import system_notify
 from ..paths import data_dir, is_portable, assets_dir
 from . import theme as T
 from .camera_view import CameraView, make_player
+from .control_view import ControlView
 from .card import PrinterCard, fmt_time
 
 log = logging.getLogger("printhub.ui")
@@ -43,6 +45,9 @@ class Slot:
         self.dismissed = False       # пользователь нажал «Деталь снята»
         self.view = "offline"
         self.paints = {}             # файл → какие пластики ему нужны (знаем для загруженных отсюда)
+        self.filament = None         # мастера «вытянуть» и «заправить»
+        self.heat_touch = 0.0        # когда последний раз управляли вручную: забытый нагрев выключаем сами
+        self.print_temp = 0          # температура сопла в последней печати
         self.own_light = False       # своя лампа: что мы включали в последний раз
         self.mac_tried_at = 0.0      # когда последний раз пытались узнать MAC
 
@@ -161,6 +166,7 @@ class PrintHubApp:
     def _add_slot(self, entry: PrinterEntry, save=True):
         slot = Slot(entry)
         slot.driver = (AnycubicPrinter if entry.kind == "anycubic" else CrealityPrinter)(entry.ip, on_change=lambda st, s=slot: self.on_state(s, st))
+        slot.filament = manual.Filament(slot.driver)
         self._make_card(slot)
         self.slots.append(slot)
         slot.driver.start()
@@ -196,6 +202,10 @@ class PrintHubApp:
     def on_state(self, slot: Slot, st):
         view = self.view_for(slot, st)
         prev_view = slot.view
+        if st.phase == "printing":
+            slot.heat_touch = 0.0
+            if st.nozzle_target >= manual.MIN_EXTRUDE:
+                slot.print_temp = round(st.nozzle_target)
         self._notify_transitions(slot, prev_view, view, st)
         slot.view, slot.prev_phase = view, st.phase
         if st.hostname and st.model and not slot.entry.model:
@@ -300,9 +310,26 @@ class PrintHubApp:
         """Следит за пропавшими принтерами и ищет их по имени, если сменился IP."""
         while True:
             await asyncio.sleep(15)
+            for s in self.slots:
+                await self._forgotten_heat(s)
             lost = [s for s in self.slots if s.driver and not s.driver.state.online and s.driver.fail_count >= 2]
             if lost and time.time() - self.last_scan > 90:
                 await self.rediscover(False)
+
+    async def _forgotten_heat(self, slot):
+        st = slot.driver.state
+        if not slot.heat_touch or slot.filament.busy or manual.mode(st) != "idle" or time.time() - slot.heat_touch < manual.AUTO_OFF:
+            return
+        slot.heat_touch = 0.0
+        if not (st.nozzle_target or st.bed_target):
+            return
+        try:
+            await slot.driver.set_nozzle(0)
+            await slot.driver.set_bed(0)
+            self.toast(f"{slot.entry.title}: нагрев выключен, им не пользовались 20 минут")
+        except Exception:
+            log.exception("Не удалось выключить забытый нагрев")
+            slot.heat_touch = time.time() - manual.AUTO_OFF + 60       # попробуем ещё раз через минуту
 
     async def rediscover(self, manual: bool):
         if self.scanning:
@@ -440,6 +467,8 @@ class PrintHubApp:
             controls.append(ft.OutlinedButton("Стоп", icon=ft.Icons.STOP, on_click=lambda _: confirm(
                 "Остановить печать?", "Печать будет прервана, продолжить её будет нельзя.",
                 lambda: self.page.run_task(act, d.stop(), "Стоп отправлен"))))
+        if st.online:
+            controls.append(ft.FilledTonalButton("Управление", icon=ft.Icons.TUNE, on_click=lambda _: ControlView(self, slot).open()))
         if slot.modules().get("camera"):
             controls.append(ft.FilledTonalButton("Камера", icon=ft.Icons.VIDEOCAM_OUTLINED, on_click=lambda _: self.open_camera(slot)))
         light = ft.Switch(label="Подсветка", value=slot.modules().get("light") == 1,

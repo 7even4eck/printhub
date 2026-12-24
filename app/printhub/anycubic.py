@@ -138,7 +138,7 @@ def parse_ace(boxes) -> list:
             c = s.get("color") or []
             if c and isinstance(c[0], (list, tuple)):
                 c = c[0]
-            res.append({"slot": n * 4 + int(_f(s.get("index"))) + 1, "type": s.get("type") or "?",
+            res.append({"box": b.get("id", n), "index": int(_f(s.get("index"))), "slot": n * 4 + int(_f(s.get("index"))) + 1, "type": s.get("type") or "?",
                         "color": "#%02X%02X%02X" % tuple(int(_f(x)) & 255 for x in c[:3]) if len(c) >= 3 else "",
                         "empty": s.get("edit_status") == 2 or not s.get("type"),
                         "loaded": b.get("loaded_slot") == s.get("index") or s.get("status") == 5})
@@ -183,6 +183,9 @@ def read_paints(path) -> list:
 
 class AnycubicPrinter:
     kind = "anycubic"
+    steps = (1, 10, 50)               # принтер принимает только целые миллиметры
+    can_extrude = False               # команды «выдавить N мм» в LAN-режиме нет; с ACE есть подача и вытягивание
+    speed_modes = {1: "Тихо", 2: "Обычно", 3: "Быстро"}
 
     def __init__(self, ip: str, on_change=None):
         self.ip = ip
@@ -390,6 +393,9 @@ class AnycubicPrinter:
         elif kind == "multiColorBox" and action == "getInfo" and not failed:
             self._ace_known = True
             self.state.ace = parse_ace(data.get("multi_color_box"))
+        elif kind == "axis" and isinstance(data.get("coordinates"), dict):
+            c = data["coordinates"]
+            self.state.pos = tuple(_f(c.get(k)) for k in "xyz")
         elif kind == "peripherie" and data and not failed:
             self._fitted = data
         elif kind == "light" and action == "query" and not failed:
@@ -437,6 +443,8 @@ class AnycubicPrinter:
             s.phase = "idle" if d.get("state") in ("free", None) else "prepare"
             self.job = {}
         s.modules = self._modules()
+        s.speed = int(_f(d.get("print_speed_mode"), 2)) or 2
+        s.fans = {"model": int(_f(d.get("fan_speed_pct")))}
         s.updated = time.time()
         self._emit()
 
@@ -467,12 +475,15 @@ class AnycubicPrinter:
 
     # ---------- команды ----------
     async def _job_cmd(self, action: str):
+        await self._job_cmd_with(action, {})
+
+    async def _job_cmd_with(self, action: str, extra: dict):
         """Номер задания у локальной печати бывает 0 — тогда принтер ждёт «-1». Повтор безопасен: только после отказа."""
         num = int(_f(self.job.get("task_id"), -1))
         ids = [str(num), "-1"] if num > 0 else ["-1"]
         for i, task in enumerate(ids):
             try:
-                await self._ask("print", action, {"taskid": task})
+                await self._ask("print", action, {"taskid": task, **extra})
                 return
             except Refused:
                 if i == len(ids) - 1:
@@ -492,6 +503,61 @@ class AnycubicPrinter:
         kind = 3 if self._light_type is None else self._light_type
         await self._ask("light", "control", {"type": kind, "status": int(on), "brightness": 100 if on else 0})
         self.state.light = int(on)
+
+    # ---------- ручное управление ----------
+    async def poll_manual(self):
+        self._send("axis", "query", {})
+
+    async def _move(self, axis: int, kind: int, mm: int, timeout: float):
+        try:
+            await self._ask("axis", "move", {"axis": axis, "move_type": kind, "distance": mm}, timeout)
+        except Refused as e:
+            raise RuntimeError("принтер не сдвинулся: это край или сначала нужен хоуминг" if kind != 2 else str(e)) from None
+
+    async def home(self):
+        self.state.homed, self.state.homing = "", True
+        try:
+            await self._move(4, 2, 0, 90)          # X и Y вместе
+            await self._move(3, 2, 0, 180)
+            self.state.homed = "XYZ"
+        finally:
+            self.state.homing = False
+            await self.poll_manual()
+
+    async def jog(self, axis: str, mm: float):
+        await self._move("XYZ".index(axis) + 1, 1 if mm > 0 else 0, abs(int(mm)), abs(mm) / 5 + 10)
+        await self.poll_manual()
+
+    async def motors_off(self):
+        await self._ask("axis", "turnOff", None)
+        self.state.homed = ""
+
+    async def _heat(self, kind: int, nozzle: int, bed: int):
+        try:                                       # tempature — так это слово пишет сама прошивка
+            await self._ask("tempature", "set", {"type": kind, "target_nozzle_temp": nozzle, "target_hotbed_temp": bed}, 5)
+        except (Refused, TimeoutError):            # другой вид той же команды; повтор здесь безопасен
+            key, val = ("target_nozzle_temp", nozzle) if kind == 0 else ("target_hotbed_temp", bed)
+            await self._ask("print", "update", {"taskid": "-1", "settings": {key: val}}, 5)
+
+    async def set_nozzle(self, t: int):
+        await self._heat(0, int(t), 0)
+
+    async def set_bed(self, t: int):
+        await self._heat(1, 0, int(t))
+
+    async def set_fan(self, name: str, pct: int):
+        await self._ask("fan", "setSpeed", {"fan_speed_pct": int(pct)}, 5)
+
+    async def set_speed(self, v: int):
+        await self._job_cmd_with("update", {"settings": {"print_speed_mode": int(v)}})
+
+    async def ace_feed(self, slot: int, kind: int):
+        """kind: 1 — подать, 2 — вытянуть, 3 — остановить подачу."""
+        a = next((a for a in self.state.ace if a["slot"] == slot), None)
+        if not a:
+            raise RuntimeError("такого слота нет")
+        await self._ask("multiColorBox", "feedFilament", {"multi_color_box": [
+            {"id": a["box"], "feed_status": {"slot_index": a["index"], "type": kind}}]}, 15)
 
     async def refresh_files(self, timeout=10.0) -> list:
         d = await self._ask("file", "listLocal", {"path": "/", "keyword": "", "page_num": 1, "page_size": 100}, timeout)
