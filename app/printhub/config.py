@@ -15,7 +15,7 @@ log = logging.getLogger("printhub.config")
 class PrinterEntry:
     hostname: str              # имя в сети — по нему узнаём принтер, даже если сменился IP
     ip: str
-    kind: str = "creality"     # протокол: пока только creality
+    kind: str = "creality"     # протокол: creality | anycubic
     model: str = ""
     name: str = ""             # ваше название, например «Большой K1 Max»
     place: str = ""            # где стоит, например «Мастерская, стол у окна»

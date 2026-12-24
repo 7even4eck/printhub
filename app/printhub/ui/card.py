@@ -245,7 +245,8 @@ class PrinterCard:
     def set_entry_texts(self):
         e = self.entry
         self.name_txt.value = e.title
-        model = e.model or (self.state.model if self.state else "") or "Creality"
+        model = e.model or (self.state.model if self.state else "") or "Принтер"
+        model = model.removeprefix("Anycubic ")      # иначе место принтера не помещается
         self.place_txt.value = f"{model} · {e.place or 'место не указано'}"
 
     def apply(self, state, view: str, ready_temp: int, now: float):
@@ -285,7 +286,7 @@ class PrinterCard:
             self.pct_txt.value = "100%"
             self.time_txt.value = "можно снимать" if view == "ready" else f"стол {round(s.bed)}° → {ready_temp}°"
         elif view == "offline":
-            self.sub_txt.value, self.pct_txt.value, self.time_txt.value = f"Не отвечает ({self.entry.ip})", "—", "ищу в сети…"
+            self.sub_txt.value, self.pct_txt.value, self.time_txt.value = s.note or f"Не отвечает ({self.entry.ip})", "—", "и перезагрузите его" if s.note else "ищу в сети…"
         elif view == "error":
             self.sub_txt.value, self.pct_txt.value, self.time_txt.value = f"Код ошибки {s.error}", "!", "проверьте принтер"
         else:

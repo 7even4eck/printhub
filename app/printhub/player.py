@@ -3,6 +3,8 @@
 
 Путь видео:  принтер → go2rtc (WebRTC) → этот модуль (расшифровка H264) → кадры RGBA → ft.RawImage
 
+Kobra (Anycubic) отдаёт обычный поток FLV, для него go2rtc не нужна (FlvPlayer).
+
 go2rtc (github.com/AlexxIT/go2rtc, MIT) скачивается один раз при первом открытии камеры, контрольная
 сумма проверяется. Запрос к камере go2rtc отправляет не напрямую, а через CameraServer (camera.py):
 он исправляет ответ принтера, иначе go2rtc выбрасывает видео. Программа запускается только на время
@@ -113,6 +115,7 @@ def h264_packets(r):
 
 class CameraPlayer:
     """Один просмотр: go2rtc + расшифровка в отдельном потоке. Свежий кадр всегда в self.frame."""
+    needs_go2rtc = True
 
     def __init__(self, relay_url: str):
         self.relay_url = relay_url
@@ -148,11 +151,7 @@ class CameraPlayer:
         while not self._stop.is_set():
             began, first = time.time(), self.count
             try:
-                if not go2rtc_path().exists():
-                    self.status = "Скачиваю модуль камеры (7 МБ, один раз)…"
-                exe = ensure_go2rtc()
-                self.status = "Подключаюсь к камере…"
-                self._session(exe)
+                self._prepare_and_play()
             except Exception as e:
                 if self._stop.is_set():
                     break
@@ -165,13 +164,20 @@ class CameraPlayer:
             self.failures = 0 if got else self.failures + 1
             if got and time.time() - began > 60:
                 wait = 3
-            if not go2rtc_path().exists():
+            if self.needs_go2rtc and not go2rtc_path().exists():
                 text = "Не удалось скачать модуль камеры. Проверьте интернет и антивирус"
             else:
                 text = "Видео прервалось" if got else "Камера не прислала видео"
             self.status = f"{text}. Повторю через {wait} с…"
             self._stop.wait(wait)
             wait = min(30, wait * 2)
+
+    def _prepare_and_play(self):
+        if not go2rtc_path().exists():
+            self.status = "Скачиваю модуль камеры (7 МБ, один раз)…"
+        exe = ensure_go2rtc()
+        self.status = "Подключаюсь к камере…"
+        self._session(exe)
 
     def _session(self, exe):
         import av
@@ -231,3 +237,51 @@ class CameraPlayer:
             log.info("Камера: видео пошло %s×%s", f.width, f.height)
         self.count += 1
         self.frame, self.rgba, self.status = f, (self.count, w, h, raw), ""
+
+
+class _Live:
+    """Отдаёт столько данных, сколько уже пришло, а не ждёт полного куска: иначе видео отстаёт на секунды."""
+
+    def __init__(self, resp):
+        self.resp = resp
+
+    def read(self, n=-1):
+        return self.resp.read1(n)
+
+
+class FlvPlayer(CameraPlayer):
+    """Камера Kobra: обычный HTTP-поток FLV. get_url() просит принтер включить видео и возвращает адрес."""
+    needs_go2rtc = False
+
+    def __init__(self, get_url):
+        self.get_url = get_url
+        super().__init__("")
+
+    def _kill(self):
+        resp, self._resp = getattr(self, "_resp", None), None
+        if resp:
+            try:
+                resp.close()
+            except Exception:
+                pass
+
+    def _prepare_and_play(self):
+        import av
+        self.status = "Подключаюсь к камере…"
+        url = self.get_url()
+        self._resp = r = _NOPROXY.open(url, timeout=12)
+        # маленькая «разведка» потока вместо стандартных 5 секунд, чтобы картинка появилась сразу
+        with av.open(_Live(r), format="flv", options={"fflags": "nobuffer", "probesize": "65536", "analyzeduration": "200000"}) as c:
+            st = c.streams.video[0]
+            st.codec_context.thread_type = "NONE"
+            for pkt in c.demux(st):
+                if self._stop.is_set():
+                    return
+                try:
+                    frames = pkt.decode()
+                except av.FFmpegError as e:
+                    log.debug("Кадр пропущен: %s", e)
+                    continue
+                for f in frames:
+                    self._show(f)
+        raise EOFError("поток закончился")

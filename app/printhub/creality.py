@@ -41,6 +41,8 @@ class PrinterState:
     selftest: int = 0
     error: int = 0
     updated: float = 0.0
+    note: str = ""             # подсказка на карточке, когда нет связи («Включите LAN-режим»)
+    ace: list = field(default_factory=list)   # слоты ACE Pro (Anycubic): [{"slot","type","color","empty","loaded"}]
 
 
 def _f(v, default=0.0):
@@ -77,6 +79,8 @@ def _phase(d: dict) -> str:
 
 
 class CrealityPrinter:
+    kind = "creality"
+
     def __init__(self, ip: str, on_change=None):
         self.ip = ip
         self.on_change = on_change          # вызывается (state) при каждом обновлении

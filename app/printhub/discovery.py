@@ -1,6 +1,6 @@
 """Поиск принтеров в сети.
 
-Ищем открытый порт 9999 (Creality). Где искать, определяется само, вписанных адресов здесь нет:
+Ищем открытые порты 9999 (Creality) и 18910 (Anycubic). Где искать, определяется само, вписанных адресов здесь нет:
   * все сети, к которым подключён компьютер, — адрес и размер каждой берём у Windows;
   * если сеть огромная (офис, общежитие) — ближайшие 1022 адреса и все устройства, которые
     компьютер уже видел в этой сети (таблица соседей Windows);
@@ -14,7 +14,7 @@ import socket
 import struct
 import sys
 
-from .creality import probe
+from . import anycubic, creality
 
 log = logging.getLogger("printhub.discovery")
 
@@ -124,18 +124,34 @@ async def _port_open(ip: str, port: int, timeout: float) -> bool:
         return False
 
 
+async def identify(ip: str, timeout: float = 5.0, **ports):
+    """Кто по этому адресу? ports: creality=True / anycubic=True — какие протоколы пробовать (по умолчанию оба)."""
+    async def ask_creality():
+        info = await creality.probe(ip, timeout) if ports.get("creality", not ports) else None
+        return info and {"kind": "creality", "ip": ip, "hostname": info[0], "model": info[1], "note": ""}
+
+    async def ask_anycubic():
+        info = await anycubic.probe(ip, timeout) if ports.get("anycubic", not ports) else None
+        return info and {"kind": "anycubic", "ip": ip, "hostname": info[0], "model": info[1],
+                         "note": "" if info[2] else "Включите на принтере LAN-режим и перезагрузите его"}
+
+    a, b = await asyncio.gather(ask_creality(), ask_anycubic())
+    return a or b
+
+
 async def scan(networks, timeout: float = 0.7, concurrency: int = 200, progress=None) -> list:
-    """Возвращает [{"ip", "hostname", "model"}] для всех найденных принтеров Creality."""
+    """Возвращает [{"kind", "ip", "hostname", "model", "note"}] для всех найденных принтеров."""
     hosts = [str(h) for n in networks for h in (n.hosts() if n.prefixlen <= 30 else n)]
     sem = asyncio.Semaphore(concurrency)
-    found_ips = []
+    found = []
     done = 0
 
     async def check(ip):
         nonlocal done
         async with sem:
-            if await _port_open(ip, 9999, timeout):
-                found_ips.append(ip)
+            a, b = await asyncio.gather(_port_open(ip, 9999, timeout), _port_open(ip, anycubic.PORT, timeout))
+            if a or b:
+                found.append((ip, a, b))
         done += 1
         if progress and done % 50 == 0:
             progress(done / len(hosts))
@@ -143,8 +159,8 @@ async def scan(networks, timeout: float = 0.7, concurrency: int = 200, progress=
     log.info("Поиск принтеров в сетях: %s", ", ".join(str(n) for n in networks if n.prefixlen <= 30))
     await asyncio.gather(*(check(h) for h in hosts))
     results = []
-    for ip, info in zip(found_ips, await asyncio.gather(*(probe(ip) for ip in found_ips))):
-        if info:
-            results.append({"ip": ip, "hostname": info[0], "model": info[1]})
+    for item in await asyncio.gather(*(identify(ip, creality=a, anycubic=b) for ip, a, b in found)):
+        if item:
+            results.append(item)
     log.info("Найдено принтеров: %d", len(results))
     return results

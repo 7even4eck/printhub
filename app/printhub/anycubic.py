@@ -1,0 +1,504 @@
+# -*- coding: utf-8 -*-
+"""Драйвер принтеров Anycubic Kobra в LAN-режиме, без изменения прошивки (проверено: Kobra 3 Max).
+
+Как устроена связь (подробности — docs/anycubic-protocol.md):
+  1. GET http://IP:18910/info — модель и временный ключ. Если LAN-режим выключен, принтер так и отвечает.
+  2. Подписанный запрос → зашифрованные логин и пароль. Они меняются, поэтому нигде не сохраняются и не пишутся в лог.
+  3. MQTT с шифрованием на порту 9883: вопросы, ответы и команды.
+  4. Файлы — POST на адрес, который принтер сообщает сам.
+Протокол описан в открытых проектах anycubic-lan (MIT) и kobra-connect (Apache-2.0).
+"""
+import asyncio
+import base64
+import hashlib
+import json
+import logging
+import re
+import secrets
+import ssl
+import string
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from pathlib import Path
+
+from .creality import PrinterState, _f
+
+log = logging.getLogger("printhub.anycubic")
+PREFIX = "anycubic/anycubicCloud/v1"
+PORT = 18910
+_NOPROXY = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+RUNNING = {"printing", "resuming", "resumed"}
+PREPARING = {"init", "downloading", "checking", "preheating", "auto_leveling", "leveling", "heating", "preparing", "slicing"}
+PAUSED = {"pausing", "paused"}
+STOPPING = {"stopping", "stopped", "stoped", "canceled", "cancelled"}        # stoped — так пишет сама прошивка
+JOB_WORDS = RUNNING | PREPARING | PAUSED | STOPPING | {"finished", "failed"}
+
+ERRORS = {
+    10110: "принтер не понял команду",
+    10112: "принтер не принял параметры",
+    10115: "принтер не смог прочитать файл",
+    19007: "принтеру нужен G-code из слайсера, этот файл он не принял",
+}
+
+
+class LanModeOff(Exception):
+    def __str__(self):
+        return "на принтере выключен LAN-режим"
+
+
+class Refused(Exception):
+    """Принтер ответил отказом (команда точно не выполнена)."""
+
+    def __init__(self, code, msg=""):
+        self.code = code
+        super().__init__(f"{ERRORS.get(code, msg or 'принтер отказал')} (код {code})")
+
+
+# ---------- вход ----------
+def _with_host(url: str, ip: str) -> str:
+    """После смены сети принтер может назвать старый адрес — подставляем тот, по которому он отвечает."""
+    u = urllib.parse.urlsplit(url)
+    return u._replace(netloc=ip + (f":{u.port}" if u.port else "")).geturl()
+
+
+def read_info(ip: str, timeout: float = 5.0) -> dict:
+    with _NOPROXY.open(f"http://{ip}:{PORT}/info", timeout=timeout) as r:
+        d = json.loads(r.read(200_000))
+    if not isinstance(d, dict) or not d.get("modelId"):
+        raise ValueError("незнакомый ответ принтера")
+    return d
+
+
+def identity(info: dict, ip: str) -> tuple:
+    """(имя в сети, модель). Имя постоянное: модель + 4 последних знака MAC или серийного номера."""
+    model = str(info.get("modelName") or f"Anycubic {info.get('modelId')}")
+    m = re.search(r"((?:[0-9A-Fa-f]{2}[-:]){5}[0-9A-Fa-f]{2})", str(info.get("usn") or ""))
+    uid = re.sub(r"[^0-9A-Za-z]", "", m.group(1) if m else str(info.get("cn") or info.get("usn") or ""))
+    short = re.sub(r"[^0-9A-Za-z]", "", model.replace("Anycubic", ""))
+    return f"{short}-{uid[-4:].upper() if uid else ip.rsplit('.', 1)[-1]}", model
+
+
+def handshake(ip: str) -> dict:
+    """Данные для подключения. Содержит секреты: не логировать!"""
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+    from cryptography.hazmat.primitives.padding import PKCS7
+    info = read_info(ip)
+    if info.get("ctrlType") != "lan":
+        raise LanModeOff()
+    token = info["token"]
+    ts, nonce = int(time.time() * 1000), "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(6))
+    keyed = hashlib.md5(token[:16].encode()).hexdigest()
+    q = urllib.parse.urlencode({
+        "ts": ts, "nonce": nonce, "sign": hashlib.md5(f"{keyed}{ts}{nonce}".encode()).hexdigest(),
+        "did": "".join(secrets.choice(string.ascii_uppercase + string.digits) for _ in range(32))})
+    url = _with_host(info["ctrlInfoUrl"], ip)
+    req = urllib.request.Request(url + ("&" if "?" in url else "?") + q, method="POST",
+                                 headers={"Content-Type": "application/json"})
+    with _NOPROXY.open(req, timeout=10) as r:
+        ctrl = json.loads(r.read(200_000))
+    if ctrl.get("code") != 200:
+        raise Refused(ctrl.get("code"), str(ctrl.get("message") or "вход отклонён"))
+    iv = ctrl["data"]["token"].encode()[:16].ljust(16, b"\0")
+    dec = Cipher(algorithms.AES(token[16:32].encode()), modes.CBC(iv)).decryptor()
+    un = PKCS7(128).unpadder()
+    creds = json.loads(un.update(dec.update(base64.b64decode(ctrl["data"]["info"])) + dec.finalize()) + un.finalize())
+    m = re.match(r"mqtts?://[^:/]+(?::(\d+))?", creds["broker"])
+    creds["_port"] = int((m and m.group(1)) or 9883)
+    creds["_info"] = info
+    return creds
+
+
+last_probe_error = ""
+
+
+async def probe(ip: str, timeout: float = 5.0):
+    """(имя, модель, включён ли LAN-режим) или None."""
+    global last_probe_error
+    last_probe_error = ""
+    try:
+        info = await asyncio.to_thread(read_info, ip, timeout)
+        return (*identity(info, ip), info.get("ctrlType") == "lan")
+    except Exception as e:
+        last_probe_error = f"{type(e).__name__}: {e}"
+        return None
+
+
+# ---------- состояние ----------
+def parse_ace(boxes) -> list:
+    """[{"slot", "type", "color", "empty", "loaded"}] — по всем блокам ACE подряд."""
+    res = []
+    for n, b in enumerate(b for b in boxes or [] if isinstance(b, dict)):
+        for s in b.get("slots") or []:
+            c = s.get("color") or []
+            if c and isinstance(c[0], (list, tuple)):
+                c = c[0]
+            res.append({"slot": n * 4 + int(_f(s.get("index"))) + 1, "type": s.get("type") or "?",
+                        "color": "#%02X%02X%02X" % tuple(int(_f(x)) & 255 for x in c[:3]) if len(c) >= 3 else "",
+                        "empty": s.get("edit_status") == 2 or not s.get("type"),
+                        "loaded": b.get("loaded_slot") == s.get("index")})
+    return res
+
+
+class AnycubicPrinter:
+    kind = "anycubic"
+
+    def __init__(self, ip: str, on_change=None):
+        self.ip = ip
+        self.on_change = on_change
+        self.state = PrinterState()
+        self.files: list = []
+        self.fail_count = 0
+        self.info: dict = {}               # последний полный отчёт о принтере
+        self.job: dict = {}                # текущее задание
+        self._seen_job = False             # печать шла, пока мы на связи: только тогда показываем «готово»
+        self._cli = None
+        self._creds = None
+        self._task = None
+        self._stop = False
+        self._waiters: list = []           # [(тип, действие, future)]
+        self._last_msg = 0.0
+        self._light_type = None
+
+    # ---------- соединение ----------
+    def start(self):
+        self._stop = False
+        if not self._task or self._task.done():
+            self._task = asyncio.get_event_loop().create_task(self._run())
+
+    async def close(self):
+        self._stop = True
+        if self._task:
+            self._task.cancel()
+        await self._disconnect()
+
+    def set_ip(self, ip: str):
+        if ip != self.ip:
+            log.info("Принтер %s: новый адрес %s → %s", self.state.hostname or "?", self.ip, ip)
+            self.ip = ip
+            self._last_msg = 0.0           # рабочий цикл увидит «тишину» и переподключится
+
+    async def _run(self):
+        delay = 2
+        while not self._stop:
+            try:
+                await self._connect()
+                self.fail_count, delay = 0, 2
+                log.info("Подключён к %s", self.ip)
+                await self._poll()
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                self.fail_count += 1
+                note = "Включите LAN-режим на принтере" if isinstance(e, LanModeOff) else ""
+                if self.state.note != note:
+                    self.state.note = note
+                    self._emit()
+                log.info("%s: нет связи (%s: %s)", self.ip, type(e).__name__, e)
+            await self._disconnect()
+            if self.state.online:
+                self.state.online, self.state.phase = False, "offline"
+                self._emit()
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 30)
+
+    async def _connect(self):
+        import paho.mqtt.client as mqtt
+        loop = asyncio.get_running_loop()
+        creds = self._creds = await asyncio.to_thread(handshake, self.ip)
+        self.state.hostname, self.state.model = identity(creds["_info"], self.ip)
+        path = f"{creds['_info']['modelId']}/{creds['deviceId']}"
+        self._topic_in, self._topic_out = f"{PREFIX}/printer/public/{path}", f"{PREFIX}/web/printer/{path}"
+        ready = loop.create_future()
+
+        def connected(cli, _ud, _fl, rc, _pr=None):
+            if not rc.is_failure:
+                cli.subscribe(self._topic_in + "/#")
+
+            def done():
+                if not ready.done():
+                    ready.set_exception(ConnectionError(f"вход отклонён: {rc}")) if rc.is_failure else ready.set_result(None)
+            loop.call_soon_threadsafe(done)
+
+        def message(_cli, _ud, msg):
+            try:
+                loop.call_soon_threadsafe(self._handle, msg.payload)
+            except RuntimeError:           # приложение уже закрывается
+                pass
+
+        def lost(*_):
+            def mark():
+                if self._cli is cli:
+                    self._last_msg = 0.0
+            try:
+                loop.call_soon_threadsafe(mark)
+            except RuntimeError:
+                pass
+
+        cli = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="printhub-" + secrets.token_hex(6))
+        cli.username_pw_set(creds["username"], creds["password"])
+        # сертификат принтер выписывает себе сам, проверять его не по чему; связь при этом зашифрована
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+        if creds.get("devicecrt") and creds.get("devicepk"):
+            await asyncio.to_thread(self._load_cert, ctx, creds)
+        cli.tls_set_context(ctx)
+        cli.connect_timeout = 8
+        cli.on_connect, cli.on_message, cli.on_disconnect = connected, message, lost
+        self._cli = cli
+        await asyncio.to_thread(cli.connect, self.ip, creds["_port"], 60)
+        cli.loop_start()
+        await asyncio.wait_for(ready, 15)
+        self._last_msg = time.time()
+
+    @staticmethod
+    def _load_cert(ctx, creds):
+        import os
+        import tempfile
+        names = []
+        try:
+            for key in ("devicecrt", "devicepk"):
+                with tempfile.NamedTemporaryFile("w", suffix=".pem", delete=False) as f:
+                    f.write(creds[key])
+                    names.append(f.name)
+            ctx.load_cert_chain(*names)
+        finally:
+            for n in names:
+                os.unlink(n)
+
+    async def _disconnect(self):
+        cli, self._cli = self._cli, None
+        for *_, fut in self._waiters:
+            if not fut.done():
+                fut.set_exception(ConnectionError("Нет связи с принтером"))
+        self._waiters.clear()
+        if cli:
+            def stop():
+                try:
+                    cli.disconnect()
+                    cli.loop_stop()
+                except Exception:
+                    pass
+            await asyncio.to_thread(stop)
+
+    async def _poll(self):
+        """Принтер сам почти ничего не присылает — спрашиваем его."""
+        slow = 0.0
+        while not self._stop:
+            now = time.time()
+            if now - self._last_msg > 20:
+                raise ConnectionError("принтер перестал отвечать")
+            self._send("info", "query", {})
+            if now - slow > 30:
+                slow = now
+                self._send("multiColorBox", "getInfo", {})
+                self._send("light", "query", {})
+            await asyncio.sleep(2 if self._seen_job or self.state.nozzle > 50 else 4)
+
+    # ---------- обмен ----------
+    def _send(self, kind: str, action: str, data):
+        if not self._cli:
+            raise ConnectionError("Нет связи с принтером")
+        self._cli.publish(f"{self._topic_out}/{kind}", json.dumps({
+            "type": kind, "action": action, "timestamp": int(time.time() * 1000), "msgid": str(uuid.uuid4()), "data": data}))
+
+    async def _ask(self, kind: str, action: str, data, timeout=8.0) -> dict:
+        """Отправить и дождаться ответа. Отказ принтера → Refused, тишина → TimeoutError."""
+        fut = asyncio.get_running_loop().create_future()
+        item = (kind, action, fut)
+        self._waiters.append(item)
+        try:
+            log.info("%s ← %s/%s", self.ip, kind, action)
+            self._send(kind, action, data)
+            return await asyncio.wait_for(fut, timeout)
+        except asyncio.TimeoutError:
+            raise TimeoutError("принтер не подтвердил команду, проверьте его экран") from None
+        finally:
+            if item in self._waiters:
+                self._waiters.remove(item)
+
+    def _handle(self, payload: bytes):
+        try:
+            d = json.loads(payload.decode("utf-8", "replace"))
+        except ValueError:
+            return
+        self._last_msg = time.time()
+        if not isinstance(d, dict) or not d.get("type"):
+            return
+        kind, action, word = d["type"], d.get("action"), str(d.get("state") or "")
+        code = int(_f(d.get("code"), 200))
+        failed = word == "failed"
+        for item in [w for w in self._waiters if w[0] == kind and w[1] == action]:
+            self._waiters.remove(item)
+            if not item[2].done():
+                item[2].set_exception(Refused(code, str(d.get("msg") or ""))) if failed else item[2].set_result(d)
+        data = d.get("data") if isinstance(d.get("data"), dict) else {}
+        if kind == "info" and data:
+            self.info = data
+            self._recompute()
+        elif kind == "print" and word in JOB_WORDS and not (failed and action != "start" and not self._seen_job):
+            if failed and not self._seen_job:
+                return                                # отказ начать печать — о нём сообщит сама команда
+            self.job["state"] = word
+            self.state.error = code if failed else 0
+            self._apply_phase(word)
+            self._emit()
+        elif kind == "multiColorBox" and action == "getInfo" and not failed:
+            self.state.ace = parse_ace(data.get("multi_color_box"))
+        elif kind == "light" and action == "query" and not failed:
+            lights = data.get("lights") or []
+            self._light_type = lights[0].get("type") if lights else None
+            self.state.light = int(_f(lights[0].get("status"))) if lights else -1
+
+    def _apply_phase(self, word: str, paused=False):
+        s = self.state
+        if word in STOPPING:
+            s.phase = "stopping"
+        elif word == "failed":
+            s.phase = "error"
+        elif word == "finished":
+            s.phase = "finished"
+        elif paused or word in PAUSED:
+            s.phase = "paused"
+        else:
+            s.phase = "prepare" if word in PREPARING else "printing"
+        if s.phase in ("prepare", "printing", "paused"):
+            self._seen_job = True
+
+    def _recompute(self):
+        d, s = self.info, self.state
+        s.online, s.note, s.model = True, "", d.get("model") or s.model
+        t = d.get("temp") or {}
+        s.nozzle, s.nozzle_target = _f(t.get("curr_nozzle_temp")), _f(t.get("target_nozzle_temp"))
+        s.bed, s.bed_target = _f(t.get("curr_hotbed_temp")), _f(t.get("target_hotbed_temp"))
+        job, last = d.get("project"), d.get("last_project") or {}
+        if isinstance(job, dict) and job:
+            self.job = dict(job)
+            self._fill_job(job)
+            s.error = 0
+            self._apply_phase(str(job.get("state") or "printing"), paused=job.get("pause") == 1)
+        elif self._seen_job:
+            # задание исчезло: смотрим, чем оно кончилось
+            if s.phase == "finished" or str(last.get("state")) == "finished":
+                self._fill_job(last)
+                s.phase, s.progress, s.left_s, self._seen_job = "finished", 1.0, 0, False
+            elif s.phase != "stopping":
+                s.phase = "stopping"                  # один шаг «остановка», чтобы не показать «готово»
+            else:
+                s.phase, self._seen_job = "idle", False
+        elif s.phase != "finished" or d.get("state") != "free":
+            s.phase = "idle" if d.get("state") in ("free", None) else "prepare"
+            self.job = {}
+        s.updated = time.time()
+        self._emit()
+
+    def _fill_job(self, j: dict):
+        s = self.state
+        s.progress = max(0.0, min(1.0, _f(j.get("progress")) / 100))
+        s.left_s, s.job_s = int(_f(j.get("remain_time")) * 60), int(_f(j.get("print_time")) * 60)   # принтер считает в минутах
+        s.file = str(j.get("filename") or "").rsplit("/", 1)[-1]
+        s.layer, s.total_layers = int(_f(j.get("curr_layer"))), int(_f(j.get("total_layers")))
+
+    def _emit(self):
+        if self.on_change:
+            try:
+                self.on_change(self.state)
+            except Exception:
+                log.exception("Ошибка в обработчике состояния")
+
+    # ---------- команды ----------
+    async def _job_cmd(self, action: str):
+        """Номер задания у локальной печати бывает 0 — тогда принтер ждёт «-1». Повтор безопасен: только после отказа."""
+        num = int(_f(self.job.get("task_id"), -1))
+        ids = [str(num), "-1"] if num > 0 else ["-1"]
+        for i, task in enumerate(ids):
+            try:
+                await self._ask("print", action, {"taskid": task})
+                return
+            except Refused:
+                if i == len(ids) - 1:
+                    raise
+
+    async def pause(self):
+        await self._job_cmd("pause")
+
+    async def resume(self):
+        await self._job_cmd("resume")
+
+    async def stop(self):
+        await self._job_cmd("stop")
+
+    async def set_light(self, on: bool):
+        if self._light_type is None:
+            raise RuntimeError("у принтера нет управляемой подсветки")
+        await self._ask("light", "control", {"type": self._light_type, "status": int(on), "brightness": 100 if on else 0})
+        self.state.light = int(on)
+
+    async def refresh_files(self, timeout=10.0) -> list:
+        d = await self._ask("file", "listLocal", {"path": "/", "keyword": "", "page_num": 1, "page_size": 100}, timeout)
+        recs = (d.get("data") or {}).get("records") or []
+        self.files = [{"name": r["filename"], "size": int(_f(r.get("size"))), "layer_h": 0}
+                      for r in recs if isinstance(r, dict) and r.get("filename") and not r.get("is_dir")]
+        return self.files
+
+    async def start_print(self, filename: str):
+        if self.state.phase not in ("idle", "finished"):
+            raise RuntimeError("принтер занят")
+        if self.state.ace:
+            raise RuntimeError("запуск с ACE Pro пока не проверен — выберите слоты и запустите на экране принтера")
+        base = {"taskid": "-1", "filename": filename, "filepath": "/", "filetype": 1, "file_key": "", "file_name": "",
+                "project_type": 1, "ams_settings": {"use_ams": False, "ams_box_mapping": []}}
+        # Прошивки отличаются. Другой вид команды пробуем ТОЛЬКО после явного отказа: при тишине печать могла начаться.
+        forms = [{**base, "task_settings": {"ai_detect": 0, "camera_timelapse": 0, "auto_leveling": 1}},
+                 {**base, "task_settings": {"ai_detect": 0, "camera_timelapse": 0}},
+                 {"taskid": "-1", "filename": filename, "filetype": 1}]
+        for i, data in enumerate(forms):
+            try:
+                await self._ask("print", "start", data, 20)
+                log.info("%s: печать принята (вид команды %d)", self.ip, i + 1)
+                return
+            except Refused as e:
+                log.warning("%s: запуск, вид команды %d: отказ %s", self.ip, i + 1, e.code)
+                if e.code not in (10110, 10112, 10115) or i == len(forms) - 1:
+                    raise
+
+    async def upload(self, local_path: str) -> str:
+        path = Path(local_path)
+        url = (self.info.get("urls") or {}).get("fileUploadurl")
+        if not url:
+            raise ConnectionError("принтер ещё не сообщил адрес для загрузки, попробуйте через несколько секунд")
+
+        def _do():
+            b = uuid.uuid4().hex
+            head = (f"--{b}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{path.name}\"\r\n"
+                    f"Content-Type: application/octet-stream\r\n\r\n").encode("utf-8")
+            req = urllib.request.Request(_with_host(url, self.ip), data=head + path.read_bytes() + f"\r\n--{b}--\r\n".encode(),
+                                         method="POST", headers={"Content-Type": f"multipart/form-data; boundary={b}"})
+            try:
+                with _NOPROXY.open(req, timeout=900) as r:
+                    return r.read(2000)
+            except urllib.error.HTTPError as e:       # адрес с ключом в текст ошибки не попадает
+                raise IOError(f"принтер ответил {e.code}") from None
+
+        log.info("%s: загрузка %s (%d байт)", self.ip, path.name, path.stat().st_size)
+        resp = await asyncio.to_thread(_do)
+        try:
+            d = json.loads(resp)
+        except ValueError:
+            d = {}
+        code = int(_f(d.get("code"), 200)) if isinstance(d, dict) else 200
+        if code not in (0, 200):
+            raise Refused(code, str(d.get("message") or d.get("msg") or ""))
+        return path.name
+
+    async def start_camera(self):
+        """Попросить принтер включить видео. Ответ не обязателен: поток мог уже идти."""
+        try:
+            await self._ask("video", "startCapture", {}, 5)
+        except Exception as e:
+            log.info("%s: включение камеры: %s", self.ip, e)
+        url = (self.info.get("urls") or {}).get("rtspUrl") or f"http://{self.ip}:18088/flv"
+        return _with_host(url, self.ip)

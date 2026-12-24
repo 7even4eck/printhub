@@ -9,7 +9,7 @@ from pathlib import Path
 import flet as ft
 
 from ..camera import camera_kind
-from ..player import CameraPlayer
+from ..player import CameraPlayer, FlvPlayer
 from . import theme as T
 
 log = logging.getLogger(__name__)
@@ -17,8 +17,9 @@ MUTED = "#A3ADA8"
 
 
 class CameraView:
-    def __init__(self, app, entry):
-        self.app, self.page, self.entry = app, app.page, entry
+    def __init__(self, app, slot):
+        entry = slot.entry
+        self.app, self.page, self.entry, self.driver = app, app.page, entry, slot.driver
         self.player = None
         self.closed = False
         self.image = ft.RawImage(fit=ft.BoxFit.CONTAIN, left=0, top=0, right=0, bottom=0)
@@ -48,8 +49,16 @@ class CameraView:
 
     async def loop(self):
         try:
-            kind = await asyncio.to_thread(camera_kind, self.entry.ip)
+            if self.driver.kind == "anycubic":
+                loop = asyncio.get_running_loop()
+                # перед каждым подключением просим принтер включить видео; вызов идёт из потока плеера
+                self.player = FlvPlayer(lambda: asyncio.run_coroutine_threadsafe(self.driver.start_camera(), loop).result(10))
+                kind = "webrtc"
+            else:
+                kind = await asyncio.to_thread(camera_kind, self.entry.ip)
             if self.closed:
+                if self.player:
+                    self.player.close()
                 return
             if kind != "webrtc":
                 # старая прошивка (MJPEG) показывается через браузерное окно; или камеры нет совсем
@@ -58,7 +67,7 @@ class CameraView:
                 self.window_btn.visible = kind == "mjpeg"
                 self.root.update()
                 return
-            self.player = CameraPlayer(self.app.cameras.relay_url(self.entry))
+            self.player = self.player or CameraPlayer(self.app.cameras.relay_url(self.entry))
             shown, t0, n0 = 0, time.time(), 0
             while not self.closed:
                 pl = self.player
@@ -79,7 +88,7 @@ class CameraView:
                     f = pl.frame
                     self.info.value = f"{f.width}×{f.height} · {round(fps)} кадр/с" if f and not pl.status else ""
                     self.message.value, self.message_box.visible = pl.status or " ", bool(pl.status)
-                    self.window_btn.visible = pl.failures >= 2
+                    self.window_btn.visible = pl.failures >= 2 and self.driver.kind == "creality"
                     if not self.closed:
                         self.root.update()
         except Exception:

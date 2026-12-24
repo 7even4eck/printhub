@@ -12,9 +12,10 @@ import flet as ft
 from .. import VERSION, REPO, REPO_URL
 from ..config import Config, PrinterEntry
 from .. import creality
+from ..anycubic import AnycubicPrinter
 from ..camera import CameraServer
-from ..creality import CrealityPrinter, probe
-from ..discovery import candidate_networks, describe, scan
+from ..creality import CrealityPrinter
+from ..discovery import candidate_networks, describe, identify, scan
 from ..logs import export_logs
 from ..netinfo import mac_for
 from ..notify import system_notify
@@ -31,7 +32,7 @@ class Slot:
 
     def __init__(self, entry: PrinterEntry):
         self.entry = entry
-        self.driver: CrealityPrinter | None = None
+        self.driver: CrealityPrinter | AnycubicPrinter | None = None
         self.card: PrinterCard | None = None
         self.prev_phase = None
         self.job_done = False        # печать закончилась, ждём «можно снимать»
@@ -108,7 +109,7 @@ class PrintHubApp:
             ft.Column([
                 ft.Icon(ft.Icons.PRINT_OUTLINED, size=56, color=p["muted"]),
                 ft.Text("Принтеров пока нет", size=22, weight=ft.FontWeight.W_700, color=p["text"]),
-                ft.Text("PrintHub найдёт принтеры Creality в вашей сети. Принтеры и компьютер должны быть в одной сети.",
+                ft.Text("PrintHub найдёт принтеры Creality и Anycubic в вашей сети. Принтеры и компьютер должны быть в одной сети.",
                         size=14, color=p["muted"], text_align=ft.TextAlign.CENTER),
                 ft.FilledButton("Найти принтеры", icon=ft.Icons.SEARCH, on_click=lambda e: self.open_add(), style=btn_style),
             ], horizontal_alignment=ft.CrossAxisAlignment.CENTER, spacing=12),
@@ -145,7 +146,7 @@ class PrintHubApp:
 
     def _add_slot(self, entry: PrinterEntry, save=True):
         slot = Slot(entry)
-        slot.driver = CrealityPrinter(entry.ip, on_change=lambda st, s=slot: self.on_state(s, st))
+        slot.driver = (AnycubicPrinter if entry.kind == "anycubic" else CrealityPrinter)(entry.ip, on_change=lambda st, s=slot: self.on_state(s, st))
         self._make_card(slot)
         self.slots.append(slot)
         slot.driver.start()
@@ -389,7 +390,7 @@ class PrintHubApp:
             self.page.update()
 
         async def upload(_):
-            files = await self.file_picker.pick_files(dialog_title="Выберите G-code", allowed_extensions=["gcode"])
+            files = await self.file_picker.pick_files(dialog_title="Выберите G-code", allowed_extensions=["gcode", "3mf"] if d.kind == "anycubic" else ["gcode"])
             if not files:
                 return
             path = files[0].path
@@ -433,8 +434,15 @@ class PrintHubApp:
             ft.Text(f"Сопло {card.noz_txt.value}   Стол {card.bed_txt.value}", size=14),
             ft.Text(st.file or "", size=13, color=p["muted"], no_wrap=True, overflow=ft.TextOverflow.ELLIPSIS),
         ], spacing=4)
+        if d.kind == "anycubic" and st.light < 0:
+            light.visible = False                          # у этой модели лампы нет
+        ace = ft.Row([ft.Container(ft.Row([
+            ft.Container(width=14, height=14, border_radius=7, bgcolor=a["color"] or None, border=ft.Border.all(1, p["muted"])),
+            ft.Text(f"{a['slot']}: " + ("пусто" if a["empty"] else a["type"]), size=12,
+                    weight=ft.FontWeight.W_700 if a["loaded"] else None)], spacing=6, tight=True),
+            padding=ft.Padding(10, 6, 10, 6), border_radius=12, bgcolor=p["pill"]) for a in st.ace], wrap=True, spacing=6, visible=bool(st.ace))
         content = ft.Column([
-            head, ft.Row(controls + [light], wrap=True, spacing=8),
+            head, ft.Row(controls + [light], wrap=True, spacing=8), ace,
             ft.Divider(),
             ft.Row([ft.Text("Файлы на принтере", weight=ft.FontWeight.W_600), busy, ft.Container(expand=True),
                     ft.TextButton("Обновить", icon=ft.Icons.REFRESH, on_click=lambda _: self.page.run_task(load_files))]),
@@ -453,7 +461,7 @@ class PrintHubApp:
     def open_camera(self, slot):
         try:
             self.close()
-            CameraView(self, slot.entry).open()
+            CameraView(self, slot).open()
         except Exception as ex:
             log.exception("Камера не открылась")
             self.toast(f"Камера не открылась: {ex}")
@@ -470,14 +478,15 @@ class PrintHubApp:
         p = self.pal
         results = ft.Column(spacing=6)
         bar = ft.ProgressBar(value=0, color=T.GREEN)
-        status = ft.Text("Ищу принтеры Creality в сети…", size=13, color=p["muted"])
+        status = ft.Text("Ищу принтеры в сети…", size=13, color=p["muted"])
         ip_field = ft.TextField(label="Или добавить по IP", hint_text="например, 192.168.1.50", expand=True)
 
         def add(item):
             if self.cfg.find(item["hostname"]):
                 self.toast("Этот принтер уже добавлен")
                 return
-            self._add_slot(PrinterEntry(hostname=item["hostname"] or item["ip"], ip=item["ip"], model=item.get("model", "")))
+            self._add_slot(PrinterEntry(hostname=item["hostname"] or item["ip"], ip=item["ip"], model=item.get("model", ""),
+                                       kind=item.get("kind", "creality")))
             self.refresh_grid()
             self.toast(f"Добавлен: {item['hostname']}")
             item["_btn"].disabled, item["_btn"].content = True, "Добавлен"
@@ -488,10 +497,11 @@ class PrintHubApp:
             item["_btn"] = btn
             if self.cfg.find(item["hostname"]):
                 btn.disabled, btn.content = True, "Уже есть"
+            note = [ft.Text(item["note"], size=12, color=T.YELLOW)] if item.get("note") else []
             return ft.Container(ft.Row([
                 ft.Icon(ft.Icons.PRINT, color=T.GREEN),
-                ft.Column([ft.Text(item["hostname"] or "Creality", weight=ft.FontWeight.W_600),
-                           ft.Text(f"{item.get('model', '')} · {item['ip']}", size=12, color=p["muted"])], spacing=0, expand=True),
+                ft.Column([ft.Text(item["hostname"] or "Принтер", weight=ft.FontWeight.W_600),
+                           ft.Text(f"{item.get('model', '')} · {item['ip']}", size=12, color=p["muted"]), *note], spacing=0, expand=True),
                 btn]), padding=10, border_radius=14, bgcolor=p["pill"])
 
         async def run_scan():
@@ -518,19 +528,19 @@ class PrintHubApp:
                 return
             status.value = f"Проверяю {ip}…"
             self.page.update()
-            info = await probe(ip, 6)
-            if not info:
-                status.value = f"По адресу {ip} принтер Creality не отвечает ({creality.last_probe_error})"
+            item = await identify(ip, 6)
+            if not item:
+                status.value = (f"По адресу {ip} принтер не отвечает ({creality.last_probe_error}). "
+                                "Если это Anycubic, включите на нём LAN-режим")
                 self.page.update()
                 return
-            item = {"ip": ip, "hostname": info[0], "model": info[1]}
             results.controls.insert(0, row(item))
             # запомним сеть, чтобы потом находить принтер при смене IP
             net = ".".join(ip.split(".")[:3]) + ".0/24"
             if net not in self.cfg.settings.subnets:
                 self.cfg.settings.subnets.append(net)
                 self.cfg.save()
-            status.value = f"Найден {info[0]}"
+            status.value = f"Найден {item['hostname']}"
             self.page.update()
 
         self.page.show_dialog(self._dialog("Добавить принтер", ft.Column([
