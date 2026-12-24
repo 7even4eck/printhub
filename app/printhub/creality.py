@@ -9,6 +9,7 @@ import asyncio
 import json
 import logging
 import time
+import urllib.error
 import urllib.request
 import uuid
 from dataclasses import dataclass, field
@@ -121,6 +122,7 @@ class CrealityPrinter:
     steps = (0.1, 1, 10, 50)          # шаги перемещения, мм
     can_extrude = True                # подача пластика любой длины
     speed_modes = None                # скорость задаётся в процентах
+    can_download = True               # отдаёт файлы по сети
 
     def __init__(self, ip: str, on_change=None):
         self.ip = ip
@@ -403,6 +405,54 @@ class CrealityPrinter:
         if status != 200:
             raise IOError(f"Принтер ответил {status}: {resp!r}")
         return name
+
+
+    async def download(self, name: str, target: str, on_progress=None):
+        """Копирует файл с принтера на компьютер. Тем же адресом пользуется Creality Print.
+
+        Сначала пишем во временный файл рядом и переименовываем, только когда скачано всё:
+        обрыв связи не оставит на диске половину G-code под настоящим именем."""
+        target = Path(target)
+        part = target.with_name(target.name + ".part")
+        quoted = urllib.request.quote(name, safe="")
+        listed = next((f["size"] for f in self.files if f["name"] == name), 0)
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+        def fetch(url):
+            with opener.open(url, timeout=20) as r, open(part, "wb") as f:
+                if "text/html" in r.headers.get("Content-Type", ""):
+                    raise FileNotFoundError("принтер прислал страницу вместо файла")
+                total, got = int(r.headers.get("Content-Length") or listed), 0
+                while chunk := r.read(262_144):
+                    f.write(chunk)
+                    got += len(chunk)
+                    if on_progress and total:
+                        on_progress(min(1.0, got / total))
+            if not got or (total and got != total):
+                raise IOError(f"файл пришёл не целиком: {got} из {total} байт")
+            return got
+
+        def work():
+            try:
+                try:
+                    got = fetch(f"http://{self.ip}/downloads/gcode/{quoted}")
+                except (urllib.error.HTTPError, FileNotFoundError) as first:
+                    # на части прошивок есть Moonraker: пробуем его, а если нет — сообщаем первую причину
+                    try:
+                        got = fetch(f"http://{self.ip}:7125/server/files/gcodes/{quoted}")
+                    except Exception:
+                        raise first from None
+                part.replace(target)
+                return got
+            finally:
+                part.unlink(missing_ok=True)
+
+        log.info("%s: скачивание файла", self.ip)
+        try:
+            got = await asyncio.to_thread(work)
+        except urllib.error.HTTPError as e:
+            raise IOError("такого файла на принтере уже нет" if e.code == 404 else f"принтер ответил {e.code}") from None
+        log.info("%s: файл скачан (%d байт)", self.ip, got)
 
 
 last_probe_error = ""

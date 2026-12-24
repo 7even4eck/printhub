@@ -94,6 +94,10 @@ KE, K1C, K1 Max (наши прошивки) отвечают так:
 | `/info` | ✅ | ✅ | ❌ |
 | Камера | — | — | WebRTC (`webrtcSupport:1`) |
 
+## 7а. Скачивание файла с принтера
+
+`GET http://IP/downloads/gcode/<имя файла в URL-кодировке>` — так делает сама Creality Print (`resources/web/deviceMgr`). Там же таймлапсы: `/downloads/video/<имя>`. На живых принтерах из PrintHub ещё не проверено.
+
 ## 8. Камера (WebRTC, порт 8000)
 
 Проверено на K1 Max: 1920×1080, 15 кадр/с, H264.

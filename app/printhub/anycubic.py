@@ -185,6 +185,7 @@ class AnycubicPrinter:
     kind = "anycubic"
     steps = (1, 10, 50)               # принтер принимает только целые миллиметры
     can_extrude = False               # команды «выдавить N мм» в LAN-режиме нет; с ACE есть подача и вытягивание
+    can_download = False              # по сети принтер файлы не отдаёт (см. docs/anycubic-protocol.md)
     speed_modes = {1: "Тихо", 2: "Обычно", 3: "Быстро"}
 
     def __init__(self, ip: str, on_change=None):

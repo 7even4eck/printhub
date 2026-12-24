@@ -2,11 +2,13 @@
 import asyncio
 import json
 import logging
+import re
 import time
 import urllib.request
 import webbrowser
 from dataclasses import replace
 from datetime import datetime
+from pathlib import Path
 from types import SimpleNamespace
 
 import flet as ft
@@ -45,6 +47,7 @@ class Slot:
         self.dismissed = False       # пользователь нажал «Деталь снята»
         self.view = "offline"
         self.paints = {}             # файл → какие пластики ему нужны (знаем для загруженных отсюда)
+        self.downloading = False
         self.filament = None         # мастера «вытянуть» и «заправить»
         self.heat_touch = 0.0        # когда последний раз управляли вручную: забытый нагрев выключаем сами
         self.print_temp = 0          # температура сопла в последней печати
@@ -432,11 +435,49 @@ class PrintHubApp:
                     ft.Column([ft.Text(f["name"], size=13, weight=ft.FontWeight.W_600, no_wrap=True, overflow=ft.TextOverflow.ELLIPSIS),
                                ft.Text(f"{f['size'] / 1e6:.1f} МБ" + (f" · слой {f['layer_h']:.2f}" if f.get("layer_h") else ""),
                                        size=11, color=p["muted"])], spacing=0, expand=True),
+                    ft.IconButton(ft.Icons.DOWNLOAD, icon_color=p["text"] if d.can_download else T.alpha(T.GRAY, 0.35), disabled=not d.can_download,
+                                  tooltip="Скопировать на компьютер" if d.can_download else
+                                  "Этот принтер не отдаёт файлы по сети",
+                                  on_click=lambda _, n=f["name"]: self._bg(download(n))),
                     ft.IconButton(ft.Icons.PLAY_ARROW_ROUNDED, tooltip="Напечатать", icon_color=T.GREEN,
                                   on_click=lambda _, n=f["name"]: ask_start(n)),
                 ]), padding=ft.Padding(10, 4, 4, 4), border_radius=12, bgcolor=p["pill"])
                 for f in files] or [ft.Text("Файлов нет", color=p["muted"])]
             self.page.update()
+
+        async def download(name):
+            if slot.downloading:
+                self.toast("Дождитесь конца прошлого копирования")
+                return
+            # имя на принтере может содержать знаки, запрещённые в Windows
+            safe = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip(" .") or "file.gcode"
+            path = await self.file_picker.save_file(dialog_title="Куда сохранить файл с принтера", file_name=safe)
+            if not path:
+                return
+            if "." not in Path(path).name:
+                path += Path(safe).suffix or ".gcode"
+            slot.downloading, share = True, [0.0]
+
+            def show(text):
+                info.value = text
+                try:
+                    info.update()
+                except Exception:                          # окно уже закрыли, копирование продолжается
+                    pass
+            task = asyncio.create_task(d.download(name, path, lambda k: share.__setitem__(0, k)))
+            try:
+                while not task.done():
+                    show(f"Копирую «{name}»: {round(share[0] * 100)}%")
+                    await asyncio.wait({task}, timeout=0.5)
+                task.result()
+                show(f"Сохранено: {path}")
+                self.toast(f"{slot.entry.title}: файл скопирован на компьютер")
+            except Exception as ex:
+                log.warning("Копирование с принтера: %s: %s", type(ex).__name__, ex)
+                show(f"Скопировать не удалось: {ex}")
+                self.toast(f"{slot.entry.title}: скопировать файл не удалось")
+            finally:
+                slot.downloading = False
 
         async def upload(_):
             files = await self.file_picker.pick_files(dialog_title="Выберите G-code", allowed_extensions=["gcode", "3mf"] if d.kind == "anycubic" else ["gcode"])
