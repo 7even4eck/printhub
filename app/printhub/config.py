@@ -50,8 +50,9 @@ class PrinterEntry:
 
 @dataclass
 class Settings:
-    theme: str = "system"          # system | light | dark
-    glass: bool = True             # эффект матового стекла
+    theme: str = "dark"            # system | light | dark
+    look: int = 2                  # версия оформления: 2 — «Мастерская»
+    sort: str = "need"             # порядок карточек: need | time | name | own
     animations: bool = True
     ready_temp: int = 35           # «можно снимать», когда стол остыл до этой температуры
     notify_finished: bool = True
@@ -83,6 +84,8 @@ class Config:
                 cfg.printers = [PrinterEntry(**{k: v for k, v in pr.items() if k in PrinterEntry.__dataclass_fields__})
                                 for pr in raw.get("printers", [])]
                 s = raw.get("settings", {})
+                if s and "look" not in s and s.get("theme") == "system":
+                    s["theme"] = "dark"             # новое оформление задумано тёмным; выбор человека не трогаем
                 cfg.settings = Settings(**{k: v for k, v in s.items() if k in Settings.__dataclass_fields__})
             except Exception:
                 log.exception("Не удалось прочитать config.json — начинаю с пустых настроек")

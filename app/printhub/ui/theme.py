@@ -1,24 +1,34 @@
-"""Цвета светлой и тёмной темы (стиль «матовое стекло»)."""
+"""Цвета и шрифты (стиль «Мастерская»): фон — стол принтера с сеткой, карточка — деталь на нём.
 
-GREEN = "#16A34A"
-GREEN_DARK = "#15803D"
-GREEN_LIGHT = "#22C55E"
+Правило: цвет только по делу. Зелёный — печатает и готово, оранжевый — греется, красный — нужна помощь.
+"""
+
+GREEN = "#17803F"
+GREEN_DARK = "#0E5A2B"
+GREEN_LIGHT = "#2FC46B"
 YELLOW = "#EAB308"
+ORANGE = "#FF8A3D"
 RED = "#EF4444"
 SKY = "#38BDF8"
 GRAY = "#9CA3AF"
 
+# шрифты лежат в assets/fonts, лицензия OFL
+FONTS = {"Golos": "fonts/Golos-Regular.ttf", "Golos Bold": "fonts/Golos-SemiBold.ttf",
+         "Sofia": "fonts/SofiaXC-Bold.ttf", "Sofia Heavy": "fonts/SofiaXC-ExtraBold.ttf"}
+RADIUS = 6             # одно скругление на всю программу
+
+# glass_solid — окна и всплывающие плашки, pill — плашки внутри окон, track — тонкие линии
 LIGHT = dict(
-    dark=False, ground="#EAF2EE", blobs=["#86EFAC", "#5EEAD4", "#FDE68A"],
-    glass="#7AFFFFFF", glass_solid="#F7FFFFFF", edge="#D9FFFFFF", shadow="#29143A24",
-    text="#111827", muted="#4B5563", pill="#99FFFFFF", well="#80FFFFFF",
-    track="#2E111827", steam="#64748B", sheet="#DBFFFFFF", field="#24111827",
+    dark=False, ground="#DFE2DE", grid="#D2D6D1", card="#F8F9F6", edge="#A9B0AB",
+    text="#1B201E", muted="#525A56", ghost="#A4ABA6", head="#2A302D", fins="#7D8580",
+    glass_solid="#F8F9F6", pill="#E9ECE8", sheet="#F8F9F6", track="#C3C9C4", steam="#7D8580",
+    ok="#126B34", warm="#9A4300", bad="#B3261E", line="#1C9A4C", fresh="#7CD79F", ready="#17703A",
 )
 DARK = dict(
-    dark=True, ground="#0E1512", blobs=["#15803D", "#0F766E", "#854D0E"],
-    glass="#8018201C", glass_solid="#F218201C", edge="#24FFFFFF", shadow="#80000000",
-    text="#F3F4F6", muted="#A3ADA8", pill="#14FFFFFF", well="#0FFFFFFF",
-    track="#33FFFFFF", steam="#CBD5E1", sheet="#E6161E1A", field="#29FFFFFF",
+    dark=True, ground="#202423", grid="#2B302F", card="#202423", edge="#59615D",
+    text="#F2F1EB", muted="#B4BAB6", ghost="#6B7470", head="#F2F1EB", fins="#C3C8C5",
+    glass_solid="#2A2F2D", pill="#363C39", sheet="#2A2F2D", track="#4A524E", steam="#C3C8C5",
+    ok="#6FDD9A", warm="#FFA666", bad="#FF8A80", line="#2FC46B", fresh="#A5EBC1", ready="#17703A",
 )
 
 
@@ -30,8 +40,8 @@ def mix(a: str, b: str, k: float) -> str:
 
 
 def heat_color(t: float) -> str:
-    """Цвет раскалённого сопла: серый → жёлтый → оранжевый → красный."""
-    stops = [(40, "#6B7280"), (110, "#FACC15"), (170, "#F97316"), (220, RED)]
+    """Цвет сопла: серый → жёлтый → оранжевый → красный."""
+    stops = [(40, "#8C9390"), (110, "#FFC24D"), (170, ORANGE), (220, "#FF6A3D")]
     if t <= stops[0][0]:
         return stops[0][1]
     for (t0, c0), (t1, c1) in zip(stops, stops[1:]):

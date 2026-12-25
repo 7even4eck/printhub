@@ -1,4 +1,4 @@
-"""Главное окно PrintHub: сетка стеклянных карточек, диалоги, уведомления, автопоиск."""
+"""Главное окно PrintHub: сетка карточек, диалоги, уведомления, автопоиск."""
 import asyncio
 import json
 import logging
@@ -12,6 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import flet as ft
+import flet.canvas as cv
 
 from .. import VERSION, REPO, REPO_URL
 from ..config import Config, PrinterEntry
@@ -29,8 +30,10 @@ from . import theme as T
 from .camera_view import CameraView, make_player
 from .control_view import ControlView
 from .card import PrinterCard, fmt_time
+from .layout import GAP, headline, order, tile
 
 log = logging.getLogger("printhub.ui")
+PAD = 32               # поля окна
 
 
 class Slot:
@@ -98,8 +101,14 @@ class PrintHubApp:
         page.window.width, page.window.height = 1240, 860
         page.window.min_width, page.window.min_height = 440, 600
         page.window.icon = str(assets_dir() / "icon.ico")
-        page.theme = ft.Theme(color_scheme_seed=T.GREEN)
-        page.dark_theme = ft.Theme(color_scheme_seed=T.GREEN)
+        page.fonts = T.FONTS
+        shape = ft.RoundedRectangleBorder(radius=T.RADIUS)
+        page.theme = page.dark_theme = ft.Theme(
+            color_scheme_seed=T.GREEN, font_family="Golos",
+            filled_button_theme=ft.FilledButtonTheme(style=ft.ButtonStyle(shape=shape)),
+            outlined_button_theme=ft.OutlinedButtonTheme(style=ft.ButtonStyle(shape=shape)),
+            text_button_theme=ft.TextButtonTheme(style=ft.ButtonStyle(shape=shape)))
+        page.on_resize = lambda e: self.relayout(e.width, e.height)
         page.on_platform_brightness_change = lambda e: self.restyle()
         self.restyle(first=True)
 
@@ -109,23 +118,33 @@ class PrintHubApp:
         page.theme_mode = ft.ThemeMode.DARK if self.dark else ft.ThemeMode.LIGHT
         page.bgcolor = p["ground"]
 
-        def blob(color, size, **pos):
-            return ft.Container(width=size, height=size, border_radius=size,
-                                gradient=ft.RadialGradient(colors=[T.alpha(color, 0.9), T.alpha(color, 0)]), **pos)
+        self.bed = cv.Canvas([], left=0, top=0)              # сетка стола
+        self.grid = ft.Row(wrap=True, spacing=GAP, run_spacing=GAP, alignment=ft.MainAxisAlignment.START)
+        self.head_txt = ft.Text(size=19, color=p["text"], max_lines=2, overflow=ft.TextOverflow.ELLIPSIS)
+        self.head_box = ft.Container(self.head_txt, expand=True, padding=ft.Padding(20, 0, 12, 0))
+        shape = ft.RoundedRectangleBorder(radius=4)
+        btn_style = ft.ButtonStyle(shape=shape, bgcolor=p["text"], color=p["card"], padding=ft.Padding(18, 0, 18, 0),
+                                   text_style=ft.TextStyle(size=16, font_family="Golos Bold"))
+        self.sort_box = ft.Dropdown(
+            value=self.cfg.settings.sort, width=250, text_size=16, content_padding=ft.Padding(12, 13, 8, 13),
+            border_color=p["edge"], border_radius=4, color=p["text"], filled=True, fill_color=p["card"], bgcolor=p["sheet"],
+            tooltip="Порядок карточек", on_select=self.set_sort, options=[
+                ft.DropdownOption(key="need", text="Сначала где нужен я"), ft.DropdownOption(key="time", text="Кто раньше закончит"),
+                ft.DropdownOption(key="name", text="По имени"), ft.DropdownOption(key="own", text="Свой порядок")])
 
-        blobs = [blob(p["blobs"][0], 620, left=-180, top=-160), blob(p["blobs"][1], 560, right=-160, bottom=-180),
-                 blob(p["blobs"][2], 380, right=180, top=40)]
-        self.grid = ft.Row(wrap=True, spacing=24, run_spacing=24, alignment=ft.MainAxisAlignment.START)
-        logo = ft.Image(src="logo.png", height=44)
-        btn_style = ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=999), padding=ft.Padding(18, 12, 18, 12))
+        def tool(icon, tip, on_click):
+            return ft.IconButton(icon, tooltip=tip, icon_color=p["text"], width=44, height=44, on_click=on_click,
+                                 style=ft.ButtonStyle(shape=shape))
         header = ft.Row([
-            logo, ft.Container(expand=True),
-            ft.FilledButton("Добавить принтер", icon=ft.Icons.ADD, on_click=lambda e: self.open_add(), style=btn_style),
-            ft.IconButton(ft.Icons.REFRESH, tooltip="Найти принтеры заново", icon_color=p["text"],
-                          on_click=lambda e: self.page.run_task(self.rediscover, True)),
-            ft.IconButton(ft.Icons.SETTINGS_OUTLINED, tooltip="Настройки", icon_color=p["text"], on_click=lambda e: self.open_settings()),
-            ft.IconButton(ft.Icons.INFO_OUTLINE, tooltip="О приложении", icon_color=p["text"], on_click=lambda e: self.open_about()),
-        ], vertical_alignment=ft.CrossAxisAlignment.CENTER, spacing=6)
+            ft.Image(src="logo_dark.png" if p["dark"] else "logo.png", height=50), self.head_box,
+            ft.Row([self.sort_box,
+                    ft.FilledButton("Добавить", height=44, tooltip="Добавить принтер", on_click=lambda e: self.open_add(), style=btn_style),
+                    tool(ft.Icons.REFRESH, "Найти принтеры заново", lambda e: self.page.run_task(self.rediscover, True)),
+                    tool(ft.Icons.TUNE, "Настройки", lambda e: self.open_settings()),
+                    tool(ft.Icons.INFO_OUTLINE, "О приложении", lambda e: self.open_about())], spacing=6, tight=True),
+        ], vertical_alignment=ft.CrossAxisAlignment.CENTER, spacing=0)
+        self.header = header
+        self.header_box = ft.Column([header], spacing=10)
         self.empty = ft.Container(
             ft.Column([
                 ft.Icon(ft.Icons.PRINT_OUTLINED, size=56, color=p["muted"]),
@@ -135,17 +154,17 @@ class PrintHubApp:
                 ft.FilledButton("Найти принтеры", icon=ft.Icons.SEARCH, on_click=lambda e: self.open_add(), style=btn_style),
             ], horizontal_alignment=ft.CrossAxisAlignment.CENTER, spacing=12),
             padding=40, alignment=ft.Alignment.CENTER, visible=False)
-        body = ft.Column([header, self.empty, self.grid], spacing=24, scroll=ft.ScrollMode.AUTO, expand=True)
+        body = ft.Column([self.header_box, self.empty, self.grid], spacing=GAP, scroll=ft.ScrollMode.AUTO, expand=True)
         page.controls.clear()
-        page.add(ft.Stack([*blobs, ft.Container(body, padding=ft.Padding(32, 24, 32, 24), expand=True)], expand=True))
+        page.add(ft.Stack([self.bed, ft.Container(body, padding=ft.Padding(PAD, 22, PAD, 0), expand=True)], expand=True))
         # пересоздаём карточки под новую тему
         for slot in self.slots:
             self._make_card(slot)
-        self.refresh_grid()
+        self.relayout()
 
     def _make_card(self, slot: Slot):
         slot.card = PrinterCard(slot.entry, self.pal, self.open_printer, self.open_rename, self.cfg.settings,
-                                self.copy_text, self.on_module)
+                                self.copy_text, self.on_module, self.taken, self.hover_one)
         slot.card.modules = slot.modules()
         if slot.driver and slot.driver.state:
             slot.card.apply(slot.driver.state, slot.view, self.cfg.settings.ready_temp, time.time())
@@ -153,10 +172,110 @@ class PrintHubApp:
         else:
             slot.card.set_entry_texts()
 
+    # ---------- сетка: размер окна и порядок ----------
+    def relayout(self, width=None, height=None):
+        """Окно изменило размер: подогнать фон, шапку и карточки."""
+        w, h = width or self.page.width or 1240, height or self.page.height or 860
+        self.win = (w, h)
+        p, step = self.pal, 40
+        lines = []
+        for x in range(step, int(w) + 1, step):
+            lines += [cv.Path.MoveTo(x, 0), cv.Path.LineTo(x, h)]
+        for y in range(step, int(h) + 1, step):
+            lines += [cv.Path.MoveTo(0, y), cv.Path.LineTo(w, y)]
+        self.bed.width, self.bed.height = w, h
+        self.bed.shapes = [cv.Path(lines, paint=ft.Paint(color=p["grid"], stroke_width=1, style=ft.PaintingStyle.STROKE))]
+        # узкое окно: кнопки уходят на вторую строку
+        logo, title, tools = self.header.controls if len(self.header.controls) == 3 else (*self.header.controls, self.header_box.controls[1])
+        self.narrow = w < 900
+        self.header.controls = [logo, title] if self.narrow else [logo, title, tools]
+        self.header_box.controls = [self.header, tools] if self.narrow else [self.header]
+        tools.wrap = self.narrow
+        self.refresh_grid()
+
+    def _items(self):
+        out = []
+        for s in self.slots:
+            st = s.driver.state if s.driver else None
+            out.append((s.view, st.left_s if st else 0, s.entry.title, s))
+        return out
+
+    def hover_one(self, card):
+        """Подробности открыты только у одной карточки: событие «курсор ушёл» иногда теряется."""
+        self.hover_at = time.time()
+        for s in self.slots:
+            if s.card and s.card is not card:
+                s.card.set_hover(False)
+
     def refresh_grid(self):
-        self.grid.controls = [s.card.root for s in self.slots if s.card]
+        items = self._items()
+        for s in self.slots:
+            if s.card:
+                s.card.set_hover(False, update=False)
+        how = self.cfg.settings.sort
+        slots = [i[3] for i in order(items, how) if i[3].card]
+        w, h = self.win
+        head_h = 50 + (54 if self.narrow else 0)
+        if w < 560 and self.narrow:
+            head_h += 50
+        for slot, (cw, ch) in zip(slots, tile(len(slots), w - 2 * PAD, h - 22 - head_h - 2 * GAP)):
+            slot.card.set_size(cw, ch)
+            if slot.card.state is not None:
+                slot.card.draw(time.time())
+        self.grid.controls = [self._cell(s, how == "own") for s in slots] + ([ft.Container(width=max(1, w - 2 * PAD), height=1)] if slots else [])
+        self.shown = [id(s) for s in slots]
+        self.head_txt.value = headline(items)
         self.empty.visible = not self.slots
         self.page.update()
+
+    def _cell(self, slot, movable):
+        """В режиме «Свой порядок» карточку можно перетащить на место другой."""
+        root = slot.card.root
+        if not movable or len(self.slots) < 2:
+            return root
+        p = self.pal
+        name = ft.Text(slot.entry.title, color=p["text"], style=ft.TextStyle(size=34, font_family="Sofia", decoration=ft.TextDecoration.NONE, decoration_color="#00000000"))
+        ghost = ft.Container(name, width=slot.card.w, height=slot.card.h, alignment=ft.Alignment.CENTER, opacity=0.85, bgcolor=p["glass_solid"], border=ft.Border.all(2, p["line"]), border_radius=T.RADIUS)
+        drag = ft.Draggable(root, group="cards", content_feedback=ghost, data=slot)
+        return ft.DragTarget(drag, group="cards", on_accept=lambda e, to=slot: self.move_slot(e.src.data, to))
+
+    def move_slot(self, slot, to):
+        if slot is to:
+            return
+        a, b = self.slots.index(slot), self.slots.index(to)
+        self.slots.insert(b, self.slots.pop(a))
+        self.cfg.printers = [s.entry for s in self.slots]
+        self.cfg.save()
+        self.refresh_grid()
+
+    def set_sort(self, e):
+        self.cfg.settings.sort = e.control.value
+        self.cfg.save()
+        self.refresh_grid()
+        if e.control.value == "own":
+            self.toast("Перетащите карточку на место другой, порядок запомнится")
+
+    def resort(self):
+        """Состояния изменились: обновить строку вверху и порядок, но не дёргать карточки под курсором."""
+        items = self._items()
+        ids = [id(i[3]) for i in order(items, self.cfg.settings.sort) if i[3].card]
+        if ids != getattr(self, "shown", None) and not (
+                time.time() - getattr(self, "hover_at", 0) < 60 and any(s.card and s.card.hovered for s in self.slots)):
+            self.refresh_grid()
+            return
+        text = headline(items)
+        if text != self.head_txt.value:
+            self.head_txt.value = text
+            try:
+                self.head_txt.update()
+            except Exception:
+                pass
+
+    def taken(self, card):
+        """«Деталь снята»: принтер снова свободен."""
+        slot = next(s for s in self.slots if s.card is card)
+        slot.job_done, slot.dismissed = False, True
+        self.on_state(slot, slot.driver.state)
 
     # ---------- принтеры ----------
     def start(self):
@@ -225,6 +344,8 @@ class PrintHubApp:
                 slot.card.root.update()
             except Exception:
                 pass
+        if view != prev_view:
+            self.resort()
 
     def _notify_transitions(self, slot, old, new, st):
         if old == new:
@@ -302,11 +423,7 @@ class PrintHubApp:
                     if slot.view == "done" and now - slot.done_at >= 4 and slot.driver:
                         self.on_state(slot, slot.driver.state)
                         continue
-                    c.draw(now)
-                    try:
-                        c.canvas.update()
-                    except Exception:
-                        pass
+                    c.redraw(now)
             await asyncio.sleep(1 / 15)
 
     async def watch_loop(self):
@@ -315,6 +432,7 @@ class PrintHubApp:
             await asyncio.sleep(15)
             for s in self.slots:
                 await self._forgotten_heat(s)
+            self.resort()
             lost = [s for s in self.slots if s.driver and not s.driver.state.online and s.driver.fail_count >= 2]
             if lost and time.time() - self.last_scan > 90:
                 await self.rediscover(False)
@@ -363,7 +481,7 @@ class PrintHubApp:
     def _dialog(self, title, content, actions):
         p = self.pal
         return ft.AlertDialog(title=ft.Text(title, weight=ft.FontWeight.W_700), content=content, actions=actions,
-                              bgcolor=p["glass_solid"], shape=ft.RoundedRectangleBorder(radius=24))
+                              bgcolor=p["glass_solid"], shape=ft.RoundedRectangleBorder(radius=T.RADIUS + 2))
 
     def close(self):
         try:
@@ -380,8 +498,8 @@ class PrintHubApp:
             e.name, e.place = name.value.strip(), place.value.strip()
             self.cfg.save()
             card.set_entry_texts()
-            card.root.update()
             self.close()
+            self.refresh_grid()
 
         self.page.show_dialog(self._dialog("Имя и место принтера", ft.Column([
             name, place, ft.Text(f"В сети: {e.hostname} · {e.ip}", size=12, color=self.pal["muted"])], tight=True, spacing=12, width=380),
@@ -441,7 +559,7 @@ class PrintHubApp:
                                   on_click=lambda _, n=f["name"]: self._bg(download(n))),
                     ft.IconButton(ft.Icons.PLAY_ARROW_ROUNDED, tooltip="Напечатать", icon_color=T.GREEN,
                                   on_click=lambda _, n=f["name"]: ask_start(n)),
-                ]), padding=ft.Padding(10, 4, 4, 4), border_radius=12, bgcolor=p["pill"])
+                ]), padding=ft.Padding(10, 4, 4, 4), border_radius=4, bgcolor=p["pill"])
                 for f in files] or [ft.Text("Файлов нет", color=p["muted"])]
             self.page.update()
 
@@ -527,13 +645,12 @@ class PrintHubApp:
                           on_change=lambda e: self.page.run_task(act, self.set_light(slot, e.control.value), "Готово"))
         if slot.job_done and slot.view in ("ready", "cool"):
             def dismiss(_):
-                slot.job_done, slot.dismissed = False, True
-                self.on_state(slot, d.state)
+                self.taken(card)
                 self.close()
             controls.append(ft.TextButton("Деталь снята", icon=ft.Icons.CHECK, on_click=dismiss))
 
         head = ft.Column([
-            ft.Text(f"{card.place_txt.value}", size=13, color=p["muted"]),
+            ft.Text(" · ".join(x for x in (card.model, slot.entry.place) if x), size=13, color=p["muted"]),
             ft.Text(f"{card.status_txt.value} · {card.pct_txt.value}", size=20, weight=ft.FontWeight.W_700),
             ft.Text(f"Сопло {card.noz_txt.value}   Стол {card.bed_txt.value}", size=14),
             ft.Text(st.file or "", size=13, color=p["muted"], no_wrap=True, overflow=ft.TextOverflow.ELLIPSIS),
@@ -543,7 +660,7 @@ class PrintHubApp:
             ft.Container(width=14, height=14, border_radius=7, bgcolor=a["color"] or None, border=ft.Border.all(1, p["muted"])),
             ft.Text(f"{a['slot']}: " + ("пусто" if a["empty"] else a["type"]), size=12,
                     weight=ft.FontWeight.W_700 if a["loaded"] else None)], spacing=6, tight=True),
-            padding=ft.Padding(10, 6, 10, 6), border_radius=12, bgcolor=p["pill"]) for a in st.ace], wrap=True, spacing=6, visible=bool(st.ace))
+            padding=ft.Padding(10, 6, 10, 6), border_radius=4, bgcolor=p["pill"]) for a in st.ace], wrap=True, spacing=6, visible=bool(st.ace))
         content = ft.Column([
             head, ft.Row(controls + [light], wrap=True, spacing=8), ace,
             ft.Divider(),
@@ -833,7 +950,7 @@ class PrintHubApp:
                 ft.Icon(ft.Icons.PRINT, color=T.GREEN),
                 ft.Column([ft.Text(item["hostname"] or "Принтер", weight=ft.FontWeight.W_600),
                            ft.Text(f"{item.get('model', '')} · {item['ip']}", size=12, color=p["muted"]), *note], spacing=0, expand=True),
-                btn]), padding=10, border_radius=14, bgcolor=p["pill"])
+                btn]), padding=10, border_radius=4, bgcolor=p["pill"])
 
         async def run_scan():
             nets = candidate_networks([s.entry.ip for s in self.slots], self.cfg.settings.subnets)
@@ -885,7 +1002,6 @@ class PrintHubApp:
         theme = ft.Dropdown(label="Тема", value=s.theme, width=220, options=[
             ft.DropdownOption(key="system", text="Как в Windows"), ft.DropdownOption(key="light", text="Светлая"),
             ft.DropdownOption(key="dark", text="Тёмная")])
-        glass = ft.Switch(label="Эффект стекла", value=s.glass)
         anim = ft.Switch(label="Анимации", value=s.animations)
         ready = ft.TextField(label="«Можно снимать», когда стол остыл до, °C", value=str(s.ready_temp), width=320)
         nf = [("notify_finished", "Печать завершена"), ("notify_ready", "Можно снимать"), ("notify_paused", "Пауза"),
@@ -896,7 +1012,7 @@ class PrintHubApp:
                                hint_text="обычно не нужно, находятся сами")
 
         def save(_):
-            s.theme, s.glass, s.animations = theme.value, glass.value, anim.value
+            s.theme, s.animations = theme.value, anim.value
             try:
                 s.ready_temp = max(20, min(80, int(ready.value)))
             except ValueError:
@@ -910,7 +1026,7 @@ class PrintHubApp:
             self.restyle()
 
         self.page.show_dialog(self._dialog("Настройки", ft.Column([
-            ft.Text("Оформление", weight=ft.FontWeight.W_600), theme, glass, anim,
+            ft.Text("Оформление", weight=ft.FontWeight.W_600), theme, anim,
             ft.Text("Печать", weight=ft.FontWeight.W_600), ready,
             ft.Text("Уведомления", weight=ft.FontWeight.W_600), *boxes.values(),
             ft.Text("Камера", weight=ft.FontWeight.W_600), shots,
@@ -956,7 +1072,7 @@ class PrintHubApp:
                 self.toast(f"Не удалось сохранить логи: {ex}")
 
         self.page.show_dialog(self._dialog("О приложении", ft.Column([
-            ft.Image(src="logo.png", height=60),
+            ft.Image(src="logo_dark.png" if p["dark"] else "logo.png", height=60),
             ft.Text(f"Версия {VERSION}" + (" · портативная" if is_portable() else ""), size=16, weight=ft.FontWeight.W_600),
             ft.Text(f"Настройки и логи: {data_dir()}", size=12, color=p["muted"], selectable=True),
             ft.Text("Авторы: 7even4eck и Claude (Anthropic). Лицензия MIT.", size=13),

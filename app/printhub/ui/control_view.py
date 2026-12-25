@@ -48,7 +48,7 @@ class ControlView:
         def draw(cur):
             row.controls = [ft.Container(
                 ft.Text(fmt(v), size=13, weight=ft.FontWeight.W_600, color="#FFFFFF" if v == cur else self.pal["text"]),
-                padding=ft.Padding(12, 7, 12, 7), border_radius=999, bgcolor=T.GREEN if v == cur else self.pal["pill"], ink=True,
+                padding=ft.Padding(12, 7, 12, 7), border_radius=4, bgcolor=T.GREEN if v == cur else self.pal["pill"], ink=True,
                 on_click=lambda _, v=v: (on_pick(v), draw(v), self.refresh())) for v in values]
         draw(current)
         return row
@@ -179,7 +179,7 @@ class ControlView:
             extra.append(slider("Поток пластика", st.flow, 80, 120, 40, lambda x: f"{round(x)}%", d.set_flow, self.no_speed))
 
         def box(c):
-            return ft.Container(c, padding=16, border_radius=18, bgcolor=p["pill"], border=ft.Border.all(1, p["track"]))
+            return ft.Container(c, padding=16, border_radius=6, bgcolor=p["pill"], border=ft.Border.all(1, p["track"]))
         self.resume_btn = ft.FilledButton("Продолжить печать", icon=I.PLAY_ARROW, visible=False,
                                           on_click=lambda _: self.app._bg(self.act(d.resume, "Продолжаем")))
         self.root = ft.Column([
