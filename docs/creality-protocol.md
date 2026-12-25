@@ -96,7 +96,7 @@ KE, K1C, K1 Max (наши прошивки) отвечают так:
 
 ## 7а. Скачивание файла с принтера
 
-`GET http://IP/downloads/gcode/<имя файла в URL-кодировке>` — так делает сама Creality Print (`resources/web/deviceMgr`). Там же таймлапсы: `/downloads/video/<имя>`. На живых принтерах из PrintHub ещё не проверено.
+`GET http://IP/downloads/gcode/<имя файла в URL-кодировке>` — так делает сама Creality Print (`resources/web/deviceMgr`). Там же таймлапсы: `/downloads/video/<имя>`. На живом принтере часть файлов скачивается, часть нет: причина выясняется, каждая попытка пишется в лог.
 
 ## 8. Камера (WebRTC, порт 8000)
 

@@ -445,6 +445,15 @@ class PrintHubApp:
                 for f in files] or [ft.Text("Файлов нет", color=p["muted"])]
             self.page.update()
 
+        def drop_empty(paths):
+            """Убирает пустышки от окна сохранения, чтобы их не приняли за скопированный файл."""
+            for f in paths:
+                try:
+                    if f.is_file() and f.stat().st_size == 0:
+                        f.unlink()
+                except OSError as ex:
+                    log.warning("Пустой файл не убран: %s", ex)
+
         async def download(name):
             if slot.downloading:
                 self.toast("Дождитесь конца прошлого копирования")
@@ -454,6 +463,7 @@ class PrintHubApp:
             path = await self.file_picker.save_file(dialog_title="Куда сохранить файл с принтера", file_name=safe)
             if not path:
                 return
+            made = {Path(path)}                            # окно сохранения само создаёт здесь пустой файл
             if "." not in Path(path).name:
                 path += Path(safe).suffix or ".gcode"
             slot.downloading, share = True, [0.0]
@@ -475,9 +485,10 @@ class PrintHubApp:
             except Exception as ex:
                 log.warning("Копирование с принтера: %s: %s", type(ex).__name__, ex)
                 show(f"Скопировать не удалось: {ex}")
-                self.toast(f"{slot.entry.title}: скопировать файл не удалось")
+                self.toast(f"{slot.entry.title}: файл не скопирован. {ex}")
             finally:
                 slot.downloading = False
+                drop_empty(made | {Path(path)})
 
         async def upload(_):
             files = await self.file_picker.pick_files(dialog_title="Выберите G-code", allowed_extensions=["gcode", "3mf"] if d.kind == "anycubic" else ["gcode"])

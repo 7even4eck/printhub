@@ -6,6 +6,7 @@
 Важно: принтер не отвечает на служебные WebSocket-ping, поэтому keepalive отключён.
 """
 import asyncio
+import http.client
 import json
 import logging
 import time
@@ -411,47 +412,99 @@ class CrealityPrinter:
         """Копирует файл с принтера на компьютер. Тем же адресом пользуется Creality Print.
 
         Сначала пишем во временный файл рядом и переименовываем, только когда скачано всё:
-        обрыв связи не оставит на диске половину G-code под настоящим именем."""
+        обрыв связи не оставит на диске половину G-code под настоящим именем.
+        При обрыве докачиваем с того же места (если принтер умеет) или начинаем заново."""
         target = Path(target)
         part = target.with_name(target.name + ".part")
         quoted = urllib.request.quote(name, safe="")
         listed = next((f["size"] for f in self.files if f["name"] == name), 0)
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        urls = [f"http://{self.ip}/downloads/gcode/{quoted}",
+                f"http://{self.ip}:7125/server/files/gcodes/{quoted}"]      # Moonraker есть не на всех прошивках
 
         def fetch(url):
-            with opener.open(url, timeout=20) as r, open(part, "wb") as f:
-                if "text/html" in r.headers.get("Content-Type", ""):
+            have = part.stat().st_size if part.exists() else 0
+            req = urllib.request.Request(url, headers={"Range": f"bytes={have}-"} if have else {})
+            with opener.open(req, timeout=30) as r:
+                kind, length = r.headers.get("Content-Type", ""), r.headers.get("Content-Length")
+                resumed = have and r.status == 206 and r.headers.get("Content-Range", "").startswith(f"bytes {have}-")
+                log.info("%s: ответ %s, тип %s, длина %s, с байта %s, в списке %s",
+                         self.ip, r.status, kind, length, have if resumed else 0, listed)
+                if "text/html" in kind:
                     raise FileNotFoundError("принтер прислал страницу вместо файла")
-                total, got = int(r.headers.get("Content-Length") or listed), 0
-                while chunk := r.read(262_144):
-                    f.write(chunk)
-                    got += len(chunk)
-                    if on_progress and total:
-                        on_progress(min(1.0, got / total))
-            if not got or (total and got != total):
+                got = have if resumed else 0
+                # размер из списка нужен, только если сам ответ его не назвал
+                total = got + int(length) if length else listed
+                with open(part, "ab" if resumed else "wb") as f:
+                    while chunk := r.read(262_144):
+                        f.write(chunk)
+                        got += len(chunk)
+                        if on_progress and total:
+                            on_progress(min(1.0, got / total))
+            if not got:
+                raise EOFError("принтер отдал пустой файл")
+            if total and got < total:
                 raise IOError(f"файл пришёл не целиком: {got} из {total} байт")
             return got
 
+        def from_url(url):
+            for attempt in range(1, 5):
+                try:
+                    return fetch(url)
+                except (urllib.error.HTTPError, FileNotFoundError, PermissionError) as e:
+                    if getattr(e, "code", 0) == 416:          # докачать нельзя: начинаем с начала
+                        part.unlink(missing_ok=True)
+                    elif getattr(e, "code", 0) < 500:
+                        raise                                 # повтор не поможет
+                    error = e
+                except (OSError, EOFError, http.client.HTTPException) as e:
+                    error = e
+                log.warning("%s: копирование, попытка %d: %s: %s", self.ip, attempt, type(error).__name__, error)
+                if attempt < 4:
+                    time.sleep(attempt)
+            raise error
+
+        def rename():
+            for attempt in range(10):                         # антивирус может на секунду занять новый файл
+                try:
+                    part.replace(target)
+                    return
+                except PermissionError:
+                    if attempt == 9:
+                        raise IOError("Windows не даёт записать файл: он открыт в другой программе или папка защищена") from None
+                    time.sleep(0.5)
+
         def work():
+            part.unlink(missing_ok=True)                      # остаток от прошлого раза
             try:
                 try:
-                    got = fetch(f"http://{self.ip}/downloads/gcode/{quoted}")
-                except (urllib.error.HTTPError, FileNotFoundError) as first:
-                    # на части прошивок есть Moonraker: пробуем его, а если нет — сообщаем первую причину
+                    got = from_url(urls[0])
+                except Exception as first:
+                    log.warning("%s: основной адрес не сработал: %s: %s", self.ip, type(first).__name__, first)
+                    if isinstance(first, PermissionError):
+                        raise
+                    part.unlink(missing_ok=True)
                     try:
-                        got = fetch(f"http://{self.ip}:7125/server/files/gcodes/{quoted}")
-                    except Exception:
+                        got = fetch(urls[1])
+                    except Exception as second:
+                        log.info("%s: запасной адрес: %s: %s", self.ip, type(second).__name__, second)
                         raise first from None
-                part.replace(target)
+                rename()
                 return got
             finally:
                 part.unlink(missing_ok=True)
 
-        log.info("%s: скачивание файла", self.ip)
+        log.info("%s: скачивание файла «%s»", self.ip, name)
         try:
             got = await asyncio.to_thread(work)
         except urllib.error.HTTPError as e:
-            raise IOError("такого файла на принтере уже нет" if e.code == 404 else f"принтер ответил {e.code}") from None
+            raise IOError("принтер не нашёл этот файл (404)" if e.code == 404 else f"принтер ответил {e.code}") from None
+        except PermissionError:
+            raise IOError("в эту папку нельзя записать, выберите другую") from None
+        except (urllib.error.URLError, TimeoutError, ConnectionError):
+            raise IOError("принтер не отвечает на запрос файла, проверьте связь") from None
+        except http.client.HTTPException as e:
+            raise IOError(f"связь оборвалась ({type(e).__name__})") from None
         log.info("%s: файл скачан (%d байт)", self.ip, got)
 
 
