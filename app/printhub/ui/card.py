@@ -18,6 +18,7 @@ import flet as ft
 import flet.canvas as cv
 
 from . import theme as T
+from ..themes import visible_on
 from .part import N, TOP, VIEW_H, VIEW_W, clip, layer_y, shape_for
 
 PASS = 3.2             # секунд на один проход хотенда вдоль слоя
@@ -50,6 +51,7 @@ class PrinterCard:
         self.mac_failed = False      # MAC узнать не удалось (например, принтер за другим роутером)
         self.hovered = False
         self.modules = {}            # что показать: ответ принтера + решения человека
+        self.plastic = None          # цвет пластика этого принтера; None — цвет темы
         self._mods_shown = None
         self._view_t0 = 0.0
         self._static_key = None      # что сейчас нарисовано на неподвижном холсте
@@ -59,7 +61,7 @@ class PrinterCard:
         self.on_enter = on_enter or (lambda card: None)
         self.on_taken = on_taken or (lambda card: None)
         self._build()
-        self.root = ft.Container(self.stack, border_radius=T.RADIUS, clip_behavior=ft.ClipBehavior.HARD_EDGE,
+        self.root = ft.Container(self.stack, border_radius=pal["radius"], blur=ft.Blur(24, 24) if pal["card_alpha"] < 1 else None, clip_behavior=ft.ClipBehavior.HARD_EDGE,
                                  on_click=lambda e: on_open(self), on_hover=self._on_hover)
         self.edit_btn.on_click = lambda e: on_rename(self)
         self.set_size(660, 350)
@@ -72,8 +74,8 @@ class PrinterCard:
         self.static_canvas = cv.Canvas([], left=0, top=0)
         self.canvas = cv.Canvas([], left=0, top=0)
         self.rail = cv.Line(0, 0, 0, 0, paint=stroke(p["ghost"], 2))
-        self.now = cv.Path([], paint=stroke(p["fresh"], 5))
-        self.trail = [cv.Path([], paint=stroke(p["fresh"], 5)) for _ in range(3)]
+        self.now = cv.Path([], paint=stroke(p["line"], 5))
+        self.trail = [cv.Path([], paint=stroke(p["line"], 5)) for _ in range(3)]
         self.wave = cv.Path([], paint=stroke("#FFFFFF", 5))
         self.fins = cv.Path([], paint=stroke(p["fins"], 2))
         self.block = cv.Rect(0, 0, 10, 10, border_radius=3, paint=fill(p["head"]))
@@ -83,7 +85,7 @@ class PrinterCard:
 
         # справа: имя, состояние, крупное число, сколько осталось
         self.name_txt = ft.Text(font_family="Sofia", no_wrap=True, overflow=ft.TextOverflow.ELLIPSIS, expand=True)
-        self.edit_btn = ft.IconButton(ft.Icons.EDIT_OUTLINED, icon_size=17, tooltip="Имя и место принтера",
+        self.edit_btn = ft.IconButton(ft.Icons.EDIT_OUTLINED, icon_size=17, tooltip="Имя, место и цвет пластика",
                                       width=36, height=36, opacity=0)
         self.status_txt = ft.Text(size=16, font_family="Golos Bold", no_wrap=True, overflow=ft.TextOverflow.ELLIPSIS)
         self.pct_txt = ft.Text(font_family="Sofia Heavy", no_wrap=True, style=ft.TextStyle(height=1.0))
@@ -112,7 +114,7 @@ class PrinterCard:
                        ft.Row([ft.Text("Сопло", size=13, color=p["muted"], width=44), self.noz_txt], spacing=4),
                        ft.Row([ft.Text("Стол", size=13, color=p["muted"], width=44), self.bed_txt], spacing=4),
                        ip_chip, mac_chip], spacing=4, tight=True),
-            left=10, bottom=10, padding=10, border_radius=T.RADIUS, visible=False, bgcolor=p["glass_solid"],
+            left=10, bottom=10, padding=10, border_radius=6, visible=False, bgcolor=p["glass_solid"],
             border=ft.Border.all(1, p["edge"]))
         self.stack = ft.Stack([self.static_canvas, self.canvas, self.info, self.net_box])
 
@@ -152,7 +154,7 @@ class PrinterCard:
     def _paint_card(self):
         """Цвета карточки под этап: обычная, «можно снимать» (зелёная) или ошибка (красный контур)."""
         p, ready = self.pal, self.view == "ready"
-        self.root.bgcolor = p["ready"] if ready else p["card"]
+        self.root.bgcolor = p["ready"] if ready else T.alpha(p["card"], p["card_alpha"])
         self.root.border = ft.Border.all(3 if self.view == "error" else 1,
                                          p["ready"] if ready else p["bad"] if self.view == "error" else p["edge"])
         main, soft = ("#FFFFFF", "#DDF3E4") if ready else (p["text"], p["muted"])
@@ -299,6 +301,10 @@ class PrinterCard:
         return self.settings.animations and self.view in ("heat", "print", "done", "cool")
 
     # ---------- рисование ----------
+    @property
+    def part_color(self) -> str:
+        return visible_on(self.plastic or self.pal["line"], self.pal["card"])
+
     def _pt(self, x, y):
         return self.ox + x * self.k, self.oy + y * self.k
 
@@ -325,9 +331,9 @@ class PrinterCard:
         p, view, s, k = self.pal, self.view, self.state, self.k
         ghost = "#7FC79A" if view == "ready" else p["ghost"]
         empty = view in ("idle", "offline") or (view == "error" and not share)
-        part = "#FFFFFF" if view == "ready" else p["bad"] if view == "error" else p["line"]
+        part = "#FFFFFF" if view == "ready" else p["bad"] if view == "error" else self.part_color
         if view in ("done", "cool"):
-            part = T.mix(p["line"], T.ORANGE, (s.bed - 32) / 40)            # тёплая деталь остывает до зелёной
+            part = T.mix(self.part_color, T.ORANGE, (s.bed - 32) / 40)            # тёплая деталь остывает до зелёной
         cur = N if share >= 1 else int(share * N)
         key = (cur, part, empty, view == "ready", id(shape), self.w, self.h)
         if key == self._static_key:
@@ -362,11 +368,12 @@ class PrinterCard:
             q = ph if right else 2 - ph
             hx, hy = a + (b - a) * q, y - 3
             if view == "print":
+                fresh = T.mix(self.part_color, "#FFFFFF" if p["dark"] else p["card"], 0.5)
                 # слой толстеет, пока печатается; за соплом хвост: горячий → тёплый → остывший
-                self.now.elements, self.now.paint = self._rows([(i, row)]), stroke(p["fresh"], (1.6 + 4 * part_done) * k)
+                self.now.elements, self.now.paint = self._rows([(i, row)]), stroke(fresh, (1.6 + 4 * part_done) * k)
                 for t, (d0, d1, c) in zip(self.trail, ((26, 38, 0.3), (13, 26, 0.65), (0, 13, 1.0))):
                     seg = clip(row, hx - d1, hx - d0) if right else clip(row, hx + d0, hx + d1)
-                    t.elements, t.paint = self._rows([(i, seg)]), stroke(T.mix(p["fresh"], T.ORANGE, c), 5.6 * k)
+                    t.elements, t.paint = self._rows([(i, seg)]), stroke(T.mix(fresh, T.ORANGE, c), 5.6 * k)
             else:
                 hy -= 12                                                    # приподнят
         elif view == "heat":
