@@ -12,7 +12,8 @@ from .. import themes
 from ..config import PrinterEntry, Settings
 from ..creality import PrinterState
 from . import theme as T
-from .card import PrinterCard
+from .card import GlassCard, PartArt, PrinterCard
+from .console_view import ConsoleRow
 
 log = logging.getLogger("printhub.ui.themes")
 BLINK = "#FF00C8"      # таким цветом на примере загорается место, которое красит строка
@@ -41,7 +42,7 @@ class ThemesView:
             return ft.SegmentedButton(selected=[sel], show_selected_icon=False, on_change=lambda e: on(list(e.control.selected)[0]),
                                       segments=[ft.Segment(value=k, label=ft.Text(n, no_wrap=True)) for k, n in values.items()])
         self.box.controls = [
-            self.head("Тема"), seg(themes.THEMES, st.theme, lambda v: self.set(theme=v)),
+            self.head("Тема"), ft.Row([self.theme_tile(k, n) for k, n in themes.THEMES.items()], wrap=True, spacing=8, run_spacing=8),
             self.head("Режим"), seg(themes.MODES, st.mode, lambda v: self.set(mode=v)),
             self.head("Палитра"), ft.Row(tiles, wrap=True, spacing=8, run_spacing=8),
             ft.Row([ft.OutlinedButton("Своя палитра", icon=ft.Icons.PALETTE_OUTLINED, on_click=lambda e: self.edit()),
@@ -49,6 +50,41 @@ class ThemesView:
                     *([ft.TextButton("Папка и памятка", icon=ft.Icons.FOLDER_OPEN, on_click=lambda e: os.startfile(str(themes.folder())))]
                       if os.name == "nt" else [])], wrap=True, spacing=6),
             *[ft.Text(f"Не прочиталась {b}", size=13, color=p["bad"]) for b in bad]]
+
+    def theme_tile(self, key, name):
+        """Плитка темы: крошечный экран, чтобы было видно, как всё расставлено."""
+        st, p = self.app.cfg.settings, self.app.pal
+        q, on, W, H = themes.palette(themes.get(key, st.palettes.get(key, "main")), self.app.dark_mode), key == st.theme, 156, 96
+
+        def box(x, y, w, h, c, r=2):
+            return cv.Rect(x, y, w, h, border_radius=r, paint=ft.Paint(color=c, style=ft.PaintingStyle.FILL))
+        sh = [box(0, 0, W, H, q["ground"], 0)]
+        if key == "workshop":
+            for i, (x, y) in enumerate(((8, 14), (82, 14), (8, 55), (82, 55))):
+                sh += [box(x, y, 66, 34, q["edge"]), box(x + 1, y + 1, 64, 32, q["card"] if i else q["ready"])]
+                sh += [box(x + 7, y + 25 - 5 * n, 18, 3, (q["line"] if i else "#FFFFFF") if n < 3 else q["ghost"], 1.5) for n in range(4)]
+                sh += [box(x + 34, y + 7, 16, 3, q["text"] if i else "#FFFFFF"), box(x + 34, y + 17, 22, 9, q["text"] if i else "#FFFFFF", 1)]
+        elif key == "console":
+            sh += [box(108, 10, 48, 86, q["card"], 0), box(0, 9, W, 1, q["text"], 0)]
+            for n, k in enumerate((1.0, 0.7, 0.4, 0.85, 0.2)):
+                y = 17 + n * 15
+                sh += [box(7, y, 20, 3, q["text"]), box(34, y - 1, 16, 5, ("#B3261E", "#17703A")[n] if n < 2 else q["track"]),
+                       box(58, y, 42, 2, q["ghost"]), box(58, y - 1, 42 * k, 4, q["line"]), box(7, y + 8, 93, 1, q["grid"], 0)]
+            sh += [box(115, 17, 24, 4, q["text"]), box(115, 27, 34, 26, q["ground"])] + [box(124, 48 - 4 * n, 16, 2.6, q["line"], 1) for n in range(4)]
+            sh += [box(115, 76, 34, 8, T.GREEN)]
+        else:
+            sh += T.background(q, W, H)
+            for i, x in enumerate((8, 44, 80, 116)):
+                w = 32
+                sh.append(box(x, 14, w, 74, q["ready"] if i == 0 else T.alpha(q["card"], 0.9), 5))
+                ink = "#FFFFFF" if i == 0 else q["text"]
+                sh += [box(x + 6, 20, 14, 3, ink), box(x + 6, 70, 18, 9, ink, 1)]
+                sh += [box(x + 8, 60 - 5 * n, 16, 3, ("#FFFFFF" if i == 0 else q["line"]) if n < 5 - i or i == 0 else q["ghost"], 1.5) for n in range(6)]
+        return ft.Container(ft.Column([ft.Container(cv.Canvas(sh, width=W, height=H), border_radius=4, clip_behavior=ft.ClipBehavior.HARD_EDGE),
+                                       ft.Row([ft.Text(name, size=14, font_family=p["font_b"] if on else p["font"], color=p["text"], expand=True),
+                                               ft.Icon(ft.Icons.CHECK_ROUNDED, size=18, color=p["ok"], visible=on)], width=W, height=24)], spacing=4),
+                            padding=5, border_radius=6, ink=True, on_click=lambda e: self.set(theme=key),
+                            border=ft.Border.all(2, p["ok"] if on else "#00000000"))
 
     def set(self, theme=None, mode=None):
         st = self.app.cfg.settings
@@ -65,20 +101,20 @@ class ThemesView:
         self.page.update()
 
     def head(self, text):
-        return ft.Text(text, size=16, font_family="Golos Bold", color=self.app.pal["text"])
+        return ft.Text(text, size=16, font_family=self.app.pal["font_b"], color=self.app.pal["text"])
 
     def tile(self, key, t, cur, mine=False):
         """Плитка: маленькая карточка в цветах палитры."""
         p, q = self.app.pal, themes.palette(t, self.app.dark_mode)
         c = q
-        r = 8 if t["theme"] == "glass" else 3
+        r = min(10, q["radius"])
         bars = ft.Column([ft.Container(width=w, height=4, border_radius=2, bgcolor=col) for w, col in
                           ((16, c["ghost"]), (24, c["ghost"]), (30, c["line"]), (30, c["line"]), (24, c["line"]))],
                          spacing=2, tight=True, horizontal_alignment=ft.CrossAxisAlignment.CENTER)
-        mini = ft.Container(ft.Row([bars, ft.Text("61%", size=22, font_family="Sofia Heavy", color=c["text"])], spacing=8,
+        mini = ft.Container(ft.Row([bars, ft.Text("61%", size=22 if t["theme"] == "workshop" else 16, font_family=q["font_num"], color=c["text"])], spacing=8,
                                    alignment=ft.MainAxisAlignment.CENTER),
                             bgcolor=T.alpha(c["card"], q["card_alpha"]), border=ft.Border.all(1, c["edge"]), border_radius=r, height=52)
-        name = ft.Text(t["name"], size=13, font_family="Golos Bold" if key == cur else "Golos", color=p["text"], no_wrap=True,
+        name = ft.Text(t["name"], size=13, font_family=p["font_b"] if key == cur else p["font"], color=p["text"], no_wrap=True,
                        overflow=ft.TextOverflow.ELLIPSIS, expand=True, tooltip=f"Автор: {t['author']}" if t.get("author") else None)
         foot = [name]
         if mine:
@@ -155,7 +191,7 @@ class ThemesView:
         self.rows = {k: self.row(k, n, w) for k, n, w in themes.COLORS}
         self.sliders = [ft.Slider(min=0, max=m, label=lbl, height=30, on_change=self.slide, expand=True)
                         for m, lbl in ((360, "{value}"), (100, "{value}%"), (100, "{value}%"))]
-        self.sel_txt = ft.Text(size=14, font_family="Golos Bold", color=p["text"])
+        self.sel_txt = ft.Text(size=14, font_family=p["font_b"], color=p["text"])
         left = ft.Column([
             self.variant, self.stage, self.warn, self.sel_txt,
             *[ft.Row([ft.Text(n, size=13, width=100, color=p["muted"]), s], spacing=4) for n, s in zip(("Оттенок", "Насыщенность", "Яркость"), self.sliders)],
@@ -178,7 +214,7 @@ class ThemesView:
         sw = ft.Container(width=30, height=30, border_radius=4, border=ft.Border.all(1, p["muted"]), bgcolor=self.c[key])
         hexf = ft.TextField(value=self.c[key], width=104, dense=True, text_size=13, content_padding=ft.Padding(8, 8, 8, 8),
                             on_change=lambda e: self.typed(key, e.control.value), on_focus=lambda e: self.select(key))
-        box = ft.Container(ft.Row([sw, ft.Column([ft.Text(title, size=14, font_family="Golos Bold", color=p["text"]),
+        box = ft.Container(ft.Row([sw, ft.Column([ft.Text(title, size=14, font_family=p["font_b"], color=p["text"]),
                                                   ft.Text(what, size=12, color=p["muted"])], spacing=0, expand=True), hexf], spacing=10),
                            padding=ft.Padding(6, 5, 6, 5), border_radius=4, on_click=lambda e: self.select(key),
                            on_hover=lambda e: self.preview(key if e.data is True or str(e.data).lower() == "true" else None))
@@ -189,18 +225,38 @@ class ThemesView:
         p = themes.palette(self.t, self.m == "dark")
         if blink:                       # производные цвета не трогаем: загореться должно только само место
             p[blink] = BLINK
-        card = PrinterCard(PrinterEntry(hostname="demo", ip="", name="K1 Max", place="У окна"), p, lambda c: None, lambda c: None, Settings())
-        card.root.on_click = card.root.on_hover = None      # это картинка, а не настоящая карточка
-        card.set_size(390, 270)
-        card.modules = {"camera": True}
         now = time.time()
-        card.apply(PrinterState(online=True, phase="printing", progress=0.61, layer=61, total_layers=100, nozzle=220, nozzle_target=220,
-                                bed=60, bed_target=60, left_s=9840, file="primer 4.gcode"), "print", 35, now - 2)
-        card.draw(now)
-        if blink == "edge":
-            card.root.border = ft.Border.all(4, BLINK)              # тонкую рамку иначе не заметить
+
+        def demo(kind, name, view, w, h, **state):
+            card = kind(PrinterEntry(hostname="demo", ip="", name=name, place="У окна"), p, lambda c: None, lambda c: None, Settings())
+            card.root.on_click = card.root.on_hover = None      # это картинка, а не настоящая карточка
+            card.modules = {"camera": True}
+            card.set_size(w, h)
+            card.apply(PrinterState(online=True, nozzle=220, nozzle_target=220, bed=60, bed_target=60, left_s=9840, file="primer 4.gcode", **state), view, 35, now - 2)
+            card.draw(now)
+            return card
+        printing = dict(progress=0.61, layer=61, total_layers=100)
+        if p["style"] == "console":
+            row = demo(ConsoleRow, "K1 Max", "print", 430, 84, **printing)
+            row.selected = True
+            row.paint()
+            art = PartArt(p, Settings())
+            art.state, art.view, art.t0 = row.state, "print", now - 2
+            art.set_size(180, 150)
+            art.draw(now)
+            side = ft.Container(ft.Row([ft.Container(art.root, bgcolor=p["ground"], border_radius=3),
+                                        ft.Column([ft.Text("61%", size=44, font_family=p["font_num"], color=p["text"]), ft.Text("Панель справа", size=14, color=p["muted"])], spacing=0)],
+                                       spacing=16), bgcolor=p["card"], padding=12, width=430)
+            pic = ft.Column([row.root, demo(ConsoleRow, "Ender", "pause", 430, 62, progress=0.3).root, side], spacing=0)
+        else:
+            glass = p["style"] == "glass"
+            card = demo(GlassCard, "K1 Max", "print", 250, 312, **printing) if glass else demo(PrinterCard, "K1 Max", "print", 390, 270, **printing)
+            if blink == "edge":
+                card.root.border = ft.Border.all(4, BLINK)              # тонкую рамку иначе не заметить
+            pic = ft.Container(card.root, left=90 if glass else 20, top=9 if glass else 30, ignore_interactions=True)
         self.stage.bgcolor = p["ground"]
-        self.stage.content = ft.Stack([cv.Canvas(T.background(p, 430, 330), width=430, height=330), ft.Container(card.root, left=20, top=30, ignore_interactions=True)])
+        self.stage.content = ft.Container(pic, ignore_interactions=True) if p["style"] == "console" else \
+            ft.Stack([cv.Canvas(T.background(p, 430, 330), width=430, height=330), pic])
         c = self.c
         faults = [n for k, n in (("text", "главный текст"), ("muted", "тихий текст")) if themes.contrast(c[k], c["card"]) < 4.5]
         self.warn.visible, self.warn.value = bool(faults), f"Плохо читается на карточке: {', '.join(faults)}. Сделайте светлее или темнее"

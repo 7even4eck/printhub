@@ -4,6 +4,18 @@ GAP = 24
 MIN_W, MIN_H, MAX_H = 370, 300, 900
 
 
+def columns(n: int, width: float, height: float) -> list[tuple[int, int]]:
+    """Высокие карточки «Стекла»: сколько поместится в ряд, лишь бы не уже 270."""
+    if n < 1:
+        return []
+    fit = max(1, min(n, int((width + GAP) // (270 + GAP))))
+    rows = -(-n // fit)
+    cols = -(-n // rows)                      # 5 принтеров: 3 + 2, а не 4 + 1
+    h = max(430, min(900, (height - GAP * (rows - 1)) / rows))
+    first = n - cols * (rows - 1)
+    return [(int((width - GAP * (k - 1)) / k), int(h)) for k in [first] + [cols] * (rows - 1) for _ in range(k)]
+
+
 def tile(n: int, width: float, height: float) -> list[tuple[int, int]]:
     """Размеры n карточек по порядку. Если в верхнем ряду меньше карточек, они шире:
     первыми стоят принтеры, которым нужен человек, им и место."""

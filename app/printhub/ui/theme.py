@@ -19,7 +19,9 @@ GRAY = "#9CA3AF"
 
 # шрифты лежат в assets/fonts, лицензия OFL
 FONTS = {"Golos": "fonts/Golos-Regular.ttf", "Golos Bold": "fonts/Golos-SemiBold.ttf",
-         "Sofia": "fonts/SofiaXC-Bold.ttf", "Sofia Heavy": "fonts/SofiaXC-ExtraBold.ttf"}
+         "Sofia": "fonts/SofiaXC-Bold.ttf", "Sofia Heavy": "fonts/SofiaXC-ExtraBold.ttf",
+         "Onest": "fonts/Onest-Regular.ttf", "Onest Bold": "fonts/Onest-SemiBold.ttf",
+         "Plex": "fonts/Plex-Regular.ttf", "Plex Bold": "fonts/Plex-SemiBold.ttf"}
 def heat_color(t: float) -> str:
     """Цвет сопла: серый → жёлтый → оранжевый → красный."""
     stops = [(40, "#8C9390"), (110, "#FFC24D"), (170, ORANGE), (220, "#FF6A3D")]
@@ -41,6 +43,8 @@ def background(p, w, h):
     def paint(color, width=1.0, fill=False):
         return ft.Paint(color=color, stroke_width=width, stroke_cap=ft.StrokeCap.ROUND,
                         style=ft.PaintingStyle.FILL if fill else ft.PaintingStyle.STROKE)
+    if p["style"] == "console":
+        return []                       # чистый лист: в «Пульте» главное строки
     if p["style"] != "glass":
         lines = []
         for x in range(40, int(w) + 1, 40):

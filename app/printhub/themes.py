@@ -1,6 +1,6 @@
 """Оформление: темы, палитры, свои палитры (файлы .json в папке palettes рядом с настройками).
 
-Тема    — как выглядит: «Мастерская» или «Спокойное стекло».
+Тема    — весь экран целиком: расстановка, шрифты, фон. «Мастерская», «Пульт» или «Спокойное стекло».
 Палитра — цвета внутри темы: по 9 цветов для тёмного и светлого режима. Остальные оттенки считаются сами.
 Режим   — как в системе, тёмный или светлый.
 Красный (беда), оранжевый (нагрев) и зелёная карточка «Можно снимать» одинаковы везде:
@@ -15,13 +15,13 @@ from .paths import data_dir
 
 log = logging.getLogger("printhub.themes")
 
-THEMES = {"workshop": "Мастерская", "glass": "Спокойное стекло"}
+THEMES = {"workshop": "Мастерская", "console": "Пульт", "glass": "Спокойное стекло"}
 
 # ключ, название, что красит. Этот же список видит человек в окне «Своя тема» и в памятке
 COLORS = [
     ("ground", "Фон окна", "Всё, что позади карточек"),
-    ("grid", "Рисунок на фоне", "Сетка стола в «Мастерской», большой хотенд в «Стекле»"),
-    ("card", "Карточка", "Фон карточек, окон и подсказок"),
+    ("grid", "Рисунок на фоне", "Сетка в «Мастерской», линии в «Пульте», хотенд в «Стекле»"),
+    ("card", "Карточка", "Фон карточек, окон и панели справа в «Пульте»"),
     ("edge", "Контур", "Тонкая рамка вокруг карточки"),
     ("text", "Главный текст", "Имя принтера, проценты, время"),
     ("muted", "Тихий текст", "Место принтера, подписи, значки"),
@@ -58,6 +58,20 @@ BUILTIN = {
                        "#000000 #000000 #000000 #FFFFFF #FFFFFF #FFFFFF #8C8C8C #FFFFFF #FFE600",
                        "#FFFFFF #FFFFFF #FFFFFF #000000 #000000 #000000 #767676 #000000 #0033CC"),
     },
+    "console": {
+        "main": _p("console", "Зелёная",
+                   "#151817 #2C312F #1F2423 #5C6561 #F0F2F0 #AEB6B1 #68716C #F0F2F0 #2FC46B",
+                   "#FFFFFF #DADDDB #ECEFEC #848C88 #16181A #565D59 #A0A8A3 #16181A #15963F"),
+        "blue": _p("console", "Синяя",
+                   "#0E1620 #233040 #17222F #53677D #EDF3F9 #A9BACB #64778B #EDF3F9 #4DA6F5",
+                   "#FFFFFF #D5DDE6 #E9EFF5 #7D8C9B #121A22 #4F5D6B #9CAAB8 #121A22 #1F6FB2"),
+        "amber": _p("console", "Янтарь",
+                    "#17130B #332A17 #221C10 #6E5C33 #FFE9BF #C9B283 #7A6A45 #FFE9BF #FFB52E",
+                    "#FFFBF2 #E8DDC4 #F5EBD5 #9A875C #2A2110 #635636 #B0A27E #2A2110 #B87400"),
+        "contrast": _p("console", "Контраст",
+                       "#000000 #5A5A5A #1A1A1A #FFFFFF #FFFFFF #E6E6E6 #8C8C8C #FFFFFF #FFE600",
+                       "#FFFFFF #9A9A9A #EDEDED #000000 #000000 #1F1F1F #767676 #000000 #0033CC"),
+    },
     "glass": {
         "main": _p("glass", "Зелёная",
                    "#0F3524 #18472F #14231B #4F7A63 #EFF7F2 #B5CCBF #6C8577 #EFF7F2 #3CCB78",
@@ -73,6 +87,10 @@ BUILTIN = {
                      "#4A3B78 #5B4B8C #F6F3FB #FFFFFF #1D1530 #4E4566 #8E86A3 #1D1530 #6A3FC0"),
     },
 }
+
+# у каждой темы свои шрифты: обычный, полужирный, имена принтеров, крупные числа
+FONTS = {"workshop": ("Golos", "Golos Bold", "Sofia", "Sofia Heavy"), "console": ("Plex", "Plex Bold", "Plex Bold", "Plex Bold"),
+         "glass": ("Onest", "Onest Bold", "Onest Bold", "Onest Bold")}
 
 HEX = re.compile(r"^#[0-9A-Fa-f]{6}$")
 
@@ -115,13 +133,14 @@ def palette(pal: dict, dark_mode: bool) -> dict:
     dark = luminance(c["card"]) < 0.25
     on_ground = max((c["text"], c["card"], "#FFFFFF", "#101312"), key=lambda x: (contrast(x, c["ground"]) >= 4.5, x == c["text"], contrast(x, c["ground"])))
     solid = mix(c["card"], c["text"], 0.05) if dark else c["card"]
-    p = dict(c, style=pal["theme"], dark=dark, radius=18 if glass else 6, card_alpha=0.82 if glass else 1.0,
+    p = dict(c, style=pal["theme"], dark=dark, radius={"glass": 22, "console": 3}.get(pal["theme"], 6), card_alpha=0.82 if glass else 1.0,
+             **dict(zip(("font", "font_b", "font_name", "font_num"), FONTS[pal["theme"]])),
              on_ground=on_ground, on_ground_soft=mix(on_ground, c["ground"], 0.25),
              glass_solid=solid, sheet=solid, pill=mix(solid, c["text"], 0.09), track=mix(solid, c["text"], 0.22),
              fins=mix(c["head"], c["card"], 0.35), steam=c["muted"], ready="#17703A")
     # состояния одинаковы во всех темах, отличается только яркость: на тёмном светлее, на светлом темнее
     sets = dict(ok="#6FDD9A", warm="#FFA666", bad="#FF8A80"), dict(ok="#126B34", warm="#9A4300", bad="#B3261E")
-    p.update(max(sets, key=lambda x: min(contrast(v, c["card"]) for v in x.values())))
+    p.update(max(sets, key=lambda x: min(contrast(v, b) for v in x.values() for b in ((c["card"], c["ground"]) if pal["theme"] == "console" else (c["card"],)))))
     return p
 
 
@@ -157,7 +176,8 @@ def guide_text() -> str:
 ЧТО ЗА ЧТО ОТВЕЧАЕТ
   name     Название палитры.
   author   Кто сделал. Можно не писать.
-  theme    Для какой темы: workshop (Мастерская) или glass (Спокойное стекло).
+  theme    Для какой темы: workshop (Мастерская), console (Пульт)
+           или glass (Спокойное стекло).
   dark     Цвета для тёмного режима.
   light    Цвета для светлого режима. Можно сделать только один из двух,
            тогда он будет и днём, и ночью.
@@ -187,7 +207,7 @@ def check(raw) -> dict:
         raise ValueError("это не палитра PrintHub: в файле нет цветов dark или light")
     theme = raw.get("theme", "workshop")
     if theme not in THEMES:
-        raise ValueError(f"неизвестная тема «{str(theme)[:30]}»: нужна workshop или glass")
+        raise ValueError(f"неизвестная тема «{str(theme)[:30]}»: нужна workshop, console или glass")
     titles, colors = {k: n for k, n, _ in COLORS}, {}
     for m, word in (("dark", "тёмный"), ("light", "светлый")):
         if not isinstance(got.get(m), dict):

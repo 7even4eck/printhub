@@ -30,9 +30,10 @@ from . import theme as T
 from .camera_view import CameraView, make_player
 from .control_view import ControlView
 from .themes_view import ThemesView
-from .card import PrinterCard, fmt_time
+from .card import GlassCard, PrinterCard, fmt_time
+from .console_view import PANEL, ROW_MAX, ROW_MIN, ConsolePanel, ConsoleRow, header_row
 from .logo import logo
-from .layout import GAP, headline, order, tile
+from .layout import GAP, columns, headline, order, tile
 
 log = logging.getLogger("printhub.ui")
 PAD = 32               # поля окна
@@ -87,6 +88,7 @@ class PrintHubApp:
         self.slots: list[Slot] = []
         self.last_scan = 0.0
         self.scanning = False
+        self.panel = None                # панель справа в теме «Пульт»
         self.file_picker = ft.FilePicker()
         page.services.append(self.file_picker)
         self.clipboard = ft.Clipboard()
@@ -119,12 +121,6 @@ class PrintHubApp:
         page.window.min_width, page.window.min_height = 440, 600
         page.window.icon = str(assets_dir() / "icon.ico")
         page.fonts = T.FONTS
-        shape = ft.RoundedRectangleBorder(radius=6)
-        page.theme = page.dark_theme = ft.Theme(
-            color_scheme_seed=T.GREEN, font_family="Golos",
-            filled_button_theme=ft.FilledButtonTheme(style=ft.ButtonStyle(shape=shape)),
-            outlined_button_theme=ft.OutlinedButtonTheme(style=ft.ButtonStyle(shape=shape)),
-            text_button_theme=ft.TextButtonTheme(style=ft.ButtonStyle(shape=shape)))
         page.on_resize = lambda e: self.relayout(e.width, e.height)
         page.on_platform_brightness_change = lambda e: self.restyle()
         self.restyle(first=True)
@@ -135,17 +131,23 @@ class PrintHubApp:
         page = self.page
         page.theme_mode = ft.ThemeMode.DARK if self.dark else ft.ThemeMode.LIGHT
         page.bgcolor = p["ground"]
+        shape = ft.RoundedRectangleBorder(radius=min(12, p["radius"]))
+        page.theme = page.dark_theme = ft.Theme(
+            color_scheme_seed=T.GREEN, font_family=p["font"],
+            filled_button_theme=ft.FilledButtonTheme(style=ft.ButtonStyle(shape=shape)),
+            outlined_button_theme=ft.OutlinedButtonTheme(style=ft.ButtonStyle(shape=shape)),
+            text_button_theme=ft.TextButtonTheme(style=ft.ButtonStyle(shape=shape)))
 
         self.bed = cv.Canvas([], left=0, top=0)              # сетка стола
         self.grid = ft.Row(wrap=True, spacing=GAP, run_spacing=GAP, alignment=ft.MainAxisAlignment.START)
         self.head_txt = ft.Text(size=19, color=p["on_ground"], max_lines=2, overflow=ft.TextOverflow.ELLIPSIS)
         self.head_box = ft.Container(self.head_txt, expand=True, padding=ft.Padding(20, 0, 12, 0))
-        shape = ft.RoundedRectangleBorder(radius=4)
+        shape = ft.RoundedRectangleBorder(radius={"glass": 12, "console": 3}.get(p["style"], 4))
         btn_style = ft.ButtonStyle(shape=shape, bgcolor=p["on_ground"], color=p["ground"], padding=ft.Padding(18, 0, 18, 0),
-                                   text_style=ft.TextStyle(size=16, font_family="Golos Bold"))
+                                   text_style=ft.TextStyle(size=16, font_family=p["font_b"]))
         self.sort_box = ft.Dropdown(
             value=self.cfg.settings.sort, width=250, text_size=16, content_padding=ft.Padding(12, 13, 8, 13),
-            border_color=p["edge"], border_radius=4, color=p["text"], filled=True, fill_color=p["card"], bgcolor=p["sheet"],
+            border_color=p["edge"], border_radius={"glass": 12, "console": 3}.get(p["style"], 4), color=p["text"], filled=True, fill_color=p["card"], bgcolor=p["sheet"],
             tooltip="Порядок карточек", on_select=self.set_sort, options=[
                 ft.DropdownOption(key="need", text="Сначала где нужен я"), ft.DropdownOption(key="time", text="Кто раньше закончит"),
                 ft.DropdownOption(key="name", text="По имени"), ft.DropdownOption(key="own", text="Свой порядок")])
@@ -172,16 +174,27 @@ class PrintHubApp:
                 ft.FilledButton("Найти принтеры", icon=ft.Icons.SEARCH, on_click=lambda e: self.open_add(), style=btn_style),
             ], horizontal_alignment=ft.CrossAxisAlignment.CENTER, spacing=12),
             padding=40, alignment=ft.Alignment.CENTER, visible=False)
-        body = ft.Column([self.header_box, self.empty, self.grid], spacing=GAP, scroll=ft.ScrollMode.AUTO, expand=True)
         page.controls.clear()
-        page.add(ft.Stack([self.bed, ft.Container(body, padding=ft.Padding(PAD, 22, PAD, 0), expand=True)], expand=True))
+        self.panel = None
+        if p["style"] == "console":                 # «Пульт»: слева строки, справа панель выбранного принтера
+            self.grid = ft.Column(spacing=0)
+            self.columns_box, self.panel_box = ft.Container(), ft.Container()
+            rows = ft.Column([self.empty, self.grid], spacing=0, scroll=ft.ScrollMode.AUTO, expand=True)
+            page.add(ft.Column([
+                ft.Container(self.header_box, padding=ft.Padding(PAD, 14, PAD, 14), border=ft.Border(bottom=ft.BorderSide(2, p["text"]))),
+                ft.Row([ft.Container(ft.Column([self.columns_box, rows], spacing=0), padding=ft.Padding(PAD - 12, 0, PAD - 12, 0), expand=True),
+                        self.panel_box], spacing=0, expand=True, vertical_alignment=ft.CrossAxisAlignment.START)], spacing=0, expand=True))
+        else:
+            body = ft.Column([self.header_box, self.empty, self.grid], spacing=GAP, scroll=ft.ScrollMode.AUTO, expand=True)
+            page.add(ft.Stack([self.bed, ft.Container(body, padding=ft.Padding(PAD, 22, PAD, 0), expand=True)], expand=True))
         # пересоздаём карточки под новую тему
         for slot in self.slots:
             self._make_card(slot)
         self.relayout()
 
     def _make_card(self, slot: Slot):
-        slot.card = PrinterCard(slot.entry, self.pal, self.open_printer, self.open_rename, self.cfg.settings,
+        kind = {"console": ConsoleRow, "glass": GlassCard}.get(self.pal["style"], PrinterCard)
+        slot.card = kind(slot.entry, self.pal, self.select if kind is ConsoleRow else self.open_printer, self.open_rename, self.cfg.settings,
                                 self.copy_text, self.on_module, self.taken, self.hover_one)
         slot.card.modules, slot.card.plastic = slot.modules(), slot.plastic
         if slot.driver and slot.driver.state:
@@ -230,15 +243,87 @@ class PrintHubApp:
         head_h = 50 + (54 if self.narrow else 0)
         if w < 560 and self.narrow:
             head_h += 50
-        for slot, (cw, ch) in zip(slots, tile(len(slots), w - 2 * PAD, h - 22 - head_h - 2 * GAP)):
-            slot.card.set_size(cw, ch)
-            if slot.card.state is not None:
-                slot.card.draw(time.time())
-        self.grid.controls = [self._cell(s, how == "own") for s in slots] + ([ft.Container(width=max(1, w - 2 * PAD), height=1)] if slots else [])
+        if self.pal["style"] == "console":
+            self._console_layout(slots, w, h, head_h + 30, how)
+        else:
+            place = columns if self.pal["style"] == "glass" else tile
+            for slot, (cw, ch) in zip(slots, place(len(slots), w - 2 * PAD, h - 22 - head_h - 2 * GAP)):
+                slot.card.set_size(cw, ch)
+                if slot.card.state is not None:
+                    slot.card.draw(time.time())
+            self.grid.controls = [self._cell(s, how == "own") for s in slots] + ([ft.Container(width=max(1, w - 2 * PAD), height=1)] if slots else [])
         self.shown = [id(s) for s in slots]
         self.head_txt.value = headline(items)
         self.empty.visible = not self.slots
         self.page.update()
+
+    # ---------- тема «Пульт» ----------
+    def _console_layout(self, slots, w, h, head_h, how):
+        wide = w >= 900 and bool(slots)                  # на узком окне панели нет, строка открывает окно принтера
+        width = w - 2 * (PAD - 12) - (PANEL if wide else 0)
+        body = h - head_h
+        row_h = max(ROW_MIN, min(ROW_MAX, (body - 50) / max(1, len(slots))))
+        if getattr(self, "chosen", None) not in slots:
+            self.chosen = slots[0] if slots else None
+        for slot in slots:
+            slot.card.selected = wide and slot is self.chosen
+            slot.card.set_size(width, row_h)
+            slot.card.paint()
+            slot.card.draw(time.time())
+        self.columns_box.content = header_row(self.pal, width) if slots else None
+        self.grid.controls = [self._cell(s, how == "own") for s in slots]
+        self.panel_box.visible = wide
+        if not wide:
+            self.panel = None
+            return
+        self.panel_box.height = body
+        if self.panel is None or self.panel.slot is not self.chosen or self.panel.entry_sign != self._sign(self.chosen):
+            self.panel = ConsolePanel(self, self.chosen)
+            self.panel.entry_sign = self._sign(self.chosen)
+            self.panel_box.content = self.panel.root
+        self.panel.set_size(PANEL, body)
+        self._feed_panel()
+
+    @staticmethod
+    def _sign(slot):
+        e = slot.entry
+        return (e.name, e.place, e.plastic, e.ip, e.mac)
+
+    def _feed_panel(self):
+        """Свежие данные выбранного принтера на панель."""
+        slot, c = self.chosen, self.panel
+        c.modules, c.plastic, c.mac_failed = slot.modules(), slot.plastic, slot.card.mac_failed
+        c.apply(slot.driver.state, slot.view, self.cfg.settings.ready_temp, time.time())
+        c.set_net_texts()
+        c.draw(time.time())
+
+    def select(self, card):
+        slot = next(s for s in self.slots if s.card is card)
+        if self.panel is None:
+            self.open_printer(card)
+        elif slot is not self.chosen:
+            self.chosen = slot
+            self.refresh_grid()
+
+    def act(self, coro, ok_text):
+        async def go():
+            try:
+                await coro
+                self.toast(ok_text)
+            except Exception as ex:
+                log.exception("Команда не выполнена")
+                self.toast(f"Не получилось: {ex}")
+        self._bg(go())
+
+    def ask_stop(self, slot):
+        def yes(_):
+            self.close()
+            self.act(slot.driver.stop(), "Стоп отправлен")
+        self.page.show_dialog(self._dialog("Остановить печать?", ft.Text(f"{slot.entry.title}: печать будет прервана, продолжить её будет нельзя.", width=360),
+                                           [ft.TextButton("Отмена", on_click=lambda _: self.close()), ft.FilledButton("Остановить", on_click=yes)]))
+
+    def open_control(self, slot):
+        ControlView(self, slot).open()
 
     def _cell(self, slot, movable):
         """В режиме «Свой порядок» карточку можно перетащить на место другой."""
@@ -246,7 +331,7 @@ class PrintHubApp:
         if not movable or len(self.slots) < 2:
             return root
         p = self.pal
-        name = ft.Text(slot.entry.title, color=p["text"], style=ft.TextStyle(size=34, font_family="Sofia", decoration=ft.TextDecoration.NONE, decoration_color="#00000000"))
+        name = ft.Text(slot.entry.title, color=p["text"], style=ft.TextStyle(size=34, font_family=p["font_name"], decoration=ft.TextDecoration.NONE, decoration_color="#00000000"))
         ghost = ft.Container(name, width=slot.card.w, height=slot.card.h, alignment=ft.Alignment.CENTER, opacity=0.85, bgcolor=p["glass_solid"], border=ft.Border.all(2, p["line"]), border_radius=p["radius"])
         drag = ft.Draggable(root, group="cards", content_feedback=ghost, data=slot)
         return ft.DragTarget(drag, group="cards", on_accept=lambda e, to=slot: self.move_slot(e.src.data, to))
@@ -356,6 +441,12 @@ class PrintHubApp:
                 slot.card.root.update()
             except Exception:
                 pass
+            if self.panel and self.panel.slot is slot:
+                self._feed_panel()
+                try:
+                    self.panel.root.update()
+                except Exception:
+                    pass
         if view != prev_view:
             self.resort()
 
@@ -389,7 +480,9 @@ class PrintHubApp:
             slot.entry.mac = mac
             self.cfg.save()
             log.info("MAC принтера %s: %s", slot.entry.title, mac)
-            if slot.card and slot.card.net_box.visible:
+            if self.panel and self.panel.slot is slot:
+                self.refresh_grid()
+            elif slot.card and getattr(slot.card, "net_box", None) and slot.card.net_box.visible:
                 slot.card.set_net_texts()
                 try:
                     slot.card.net_box.update()
@@ -436,6 +529,8 @@ class PrintHubApp:
                         self.on_state(slot, slot.driver.state)
                         continue
                     c.redraw(now)
+            if self.panel and self.panel.animated and self.panel.state is not None:
+                self.panel.redraw(now)
             await asyncio.sleep(1 / 15)
 
     async def watch_loop(self):
