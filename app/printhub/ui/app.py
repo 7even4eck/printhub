@@ -16,7 +16,7 @@ import flet.canvas as cv
 
 from .. import VERSION, REPO, REPO_URL
 from ..config import Config, PrinterEntry
-from .. import creality, themes
+from .. import creality, looks
 from ..anycubic import AnycubicPrinter, material_of, read_paints
 from ..camera import CameraServer
 from ..creality import CrealityPrinter
@@ -29,7 +29,7 @@ from ..paths import data_dir, is_portable, assets_dir
 from . import theme as T
 from .camera_view import CameraView, make_player
 from .control_view import ControlView
-from .themes_view import ThemesView
+from .look_view import LookView
 from .card import GlassCard, PrinterCard, fmt_time
 from .console_view import PANEL, ROW_MAX, ROW_MIN, ConsolePanel, ConsoleRow, header_row
 from .logo import logo
@@ -66,7 +66,7 @@ class Slot:
 
     @property
     def plastic(self):
-        """Цвет пластика: выбранный человеком, иначе из заправленного слота ACE, иначе None (цвет темы)."""
+        """Цвет пластика: выбранный человеком, иначе из заправленного слота ACE, иначе None (цвет палитры)."""
         if self.entry.plastic:
             return self.entry.plastic
         ace = self.driver.state.ace if self.driver else []
@@ -88,7 +88,7 @@ class PrintHubApp:
         self.slots: list[Slot] = []
         self.last_scan = 0.0
         self.scanning = False
-        self.panel = None                # панель справа в теме «Пульт»
+        self.panel = None                # панель справа в оформлении «Пульт»
         self.file_picker = ft.FilePicker()
         page.services.append(self.file_picker)
         self.clipboard = ft.Clipboard()
@@ -97,8 +97,8 @@ class PrintHubApp:
 
     # ---------- оформление ----------
     @property
-    def dark_mode(self) -> bool:
-        m = self.cfg.settings.mode
+    def is_dark(self) -> bool:
+        m = self.cfg.settings.theme
         return self.page.platform_brightness == ft.Brightness.DARK if m == "system" else m == "dark"
 
     @property
@@ -108,9 +108,9 @@ class PrintHubApp:
     @property
     def pal(self):
         st = self.cfg.settings
-        key = (st.theme, st.palettes.get(st.theme, "main"), self.dark_mode)
+        key = (st.look, st.palettes.get(st.look, "main"), self.is_dark)
         if getattr(self, "_pal_key", None) != key:
-            self._pal, self._pal_key = themes.palette(themes.get(*key[:2]), key[2]), key
+            self._pal, self._pal_key = looks.palette(looks.get(*key[:2]), key[2]), key
         return self._pal
 
     def build(self):
@@ -126,7 +126,7 @@ class PrintHubApp:
         self.restyle(first=True)
 
     def restyle(self, first=False):
-        self._pal_key = None                        # файл своей темы мог измениться
+        self._pal_key = None                        # файл своей палитры мог измениться
         p = self.pal
         page = self.page
         page.theme_mode = ft.ThemeMode.DARK if self.dark else ft.ThemeMode.LIGHT
@@ -187,7 +187,7 @@ class PrintHubApp:
         else:
             body = ft.Column([self.header_box, self.empty, self.grid], spacing=GAP, scroll=ft.ScrollMode.AUTO, expand=True)
             page.add(ft.Stack([self.bed, ft.Container(body, padding=ft.Padding(PAD, 22, PAD, 0), expand=True)], expand=True))
-        # пересоздаём карточки под новую тему
+        # пересоздаём карточки под новое оформление
         for slot in self.slots:
             self._make_card(slot)
         self.relayout()
@@ -257,7 +257,7 @@ class PrintHubApp:
         self.empty.visible = not self.slots
         self.page.update()
 
-    # ---------- тема «Пульт» ----------
+    # ---------- оформление «Пульт» ----------
     def _console_layout(self, slots, w, h, head_h, how):
         wide = w >= 900 and bool(slots)                  # на узком окне панели нет, строка открывает окно принтера
         width = w - 2 * (PAD - 12) - (PANEL if wide else 0)
@@ -612,7 +612,7 @@ class PrintHubApp:
 
         def choose(color):
             pick["c"] = color
-            dots.controls = [dot("", "Сам: цвет слота ACE, а без ACE цвет темы")] + [dot(c, t) for c, t in PLASTICS]
+            dots.controls = [dot("", "Сам: цвет слота ACE, а без ACE цвет палитры")] + [dot(c, t) for c, t in PLASTICS]
             self.page.update()
 
         def save(_):
@@ -1123,7 +1123,7 @@ class PrintHubApp:
 
     def open_settings(self):
         s, p = self.cfg.settings, self.pal
-        look = ThemesView(self)
+        look = LookView(self)
         anim = ft.Switch(label="Анимации", value=s.animations)
         ready = ft.TextField(label="«Можно снимать», когда стол остыл до, °C", value=str(s.ready_temp), width=320)
         nf = [("notify_finished", "Печать завершена"), ("notify_ready", "Можно снимать"), ("notify_paused", "Пауза"),
@@ -1147,13 +1147,13 @@ class PrintHubApp:
             self.close()
             self.restyle()
 
-        before = (s.theme, s.mode, dict(s.palettes))
+        before = (s.theme, s.look, dict(s.palettes))
 
         def cancel(_):
             """Оформление меняется сразу, поэтому «Отмена» возвращает прежнее."""
             self.close()
-            if (s.theme, s.mode, s.palettes) != before:
-                s.theme, s.mode, s.palettes = before
+            if (s.theme, s.look, s.palettes) != before:
+                s.theme, s.look, s.palettes = before
                 self.cfg.save()
                 self.restyle()
 

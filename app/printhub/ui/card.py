@@ -1,10 +1,10 @@
 """Карточка принтера и деталь, которую на ней печатает хотенд.
 
-PartArt     — рисунок: стол, слои и хотенд. Один на все темы.
+PartArt     — рисунок: стол, слои и хотенд. Один на все оформления.
 CardBase    — тексты, кнопки и подробности. Что где стоит, решают наследники:
 PrinterCard — «Мастерская»: слева деталь, справа главное крупно.
 GlassCard   — «Спокойное стекло»: высокая карточка, деталь посередине.
-Строки и панель темы «Пульт» — в console_view.py.
+Строки и панель оформления «Пульт» — в console_view.py.
 
 Этапы (view):
   heat   — нагрев: хотенд ждёт у стола, сопло меняет цвет
@@ -22,7 +22,7 @@ import flet as ft
 import flet.canvas as cv
 
 from . import theme as T
-from ..themes import visible_on
+from ..looks import visible_on
 from .part import N, TOP, VIEW_H, VIEW_W, clip, layer_y, shape_for
 
 PASS = 3.2             # секунд на один проход хотенда вдоль слоя
@@ -200,7 +200,7 @@ class PartArt:
 
 
 class CardBase:
-    """Общее для всех тем: данные и элементы. Сам элемент интерфейса — self.root, его собирает build()."""
+    """Общее для всех оформлений: данные и элементы. Сам элемент интерфейса — self.root, его собирает build()."""
     BIG = "Sofia Heavy"
 
     def __init__(self, entry, pal, on_open, on_rename, settings, on_copy=None, on_module=None, on_taken=None, on_enter=None):
@@ -224,7 +224,7 @@ class CardBase:
         self.paint()
 
     def make(self):
-        """Элементы с данными. Размеры и места задаёт тема."""
+        """Элементы с данными. Размеры и места задаёт оформление."""
         p = self.pal
         cut = dict(no_wrap=True, overflow=ft.TextOverflow.ELLIPSIS)
         self.name_txt = ft.Text(font_family=p["font_name"], expand=True, **cut)
@@ -263,7 +263,7 @@ class CardBase:
         return ft.Container(content, border_radius=p["radius"], blur=ft.Blur(24, 24) if p["card_alpha"] < 1 else None,
                             clip_behavior=ft.ClipBehavior.HARD_EDGE, on_click=lambda e: self.on_open(self), on_hover=self._on_hover)
 
-    # что переопределяют темы
+    # что переопределяют оформления
     def build(self):
         raise NotImplementedError
 

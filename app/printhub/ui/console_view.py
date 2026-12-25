@@ -1,4 +1,4 @@
-"""Тема «Пульт»: принтеры строками, справа панель выбранного принтера."""
+"""Оформление «Пульт»: принтеры строками, справа панель выбранного принтера."""
 import math
 import time
 
@@ -7,7 +7,7 @@ import flet.canvas as cv
 
 from . import theme as T
 from .card import CardBase, fill, stroke
-from ..themes import mix, visible_on
+from ..looks import mix, visible_on
 
 PANEL = 350            # ширина панели справа
 ROW_MIN, ROW_MAX = 74, 160

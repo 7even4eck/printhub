@@ -1,4 +1,4 @@
-"""Общие цвета, шрифты и фон окна. Сами темы и их палитры — в printhub/themes.py.
+"""Общие цвета, шрифты и фон окна. Оформления и палитры — в printhub/looks.py.
 
 Правило: цвет только по делу. Зелёный — печатает и готово, оранжевый — греется, красный — нужна помощь.
 """
@@ -6,7 +6,7 @@
 import flet as ft
 import flet.canvas as cv
 
-from ..themes import luminance, mix
+from ..looks import luminance, mix
 
 GREEN = "#17803F"
 GREEN_DARK = "#0E5A2B"

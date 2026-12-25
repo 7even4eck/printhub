@@ -6,7 +6,6 @@ import json
 import logging
 from dataclasses import dataclass, field, asdict
 
-from . import themes
 from .paths import data_dir
 
 log = logging.getLogger("printhub.config")
@@ -22,7 +21,7 @@ class PrinterEntry:
     place: str = ""            # где стоит, например «Мастерская, стол у окна»
     mac: str = ""              # MAC-адрес Wi-Fi принтера (узнаём сами, показываем при наведении на карточку)
 
-    plastic: str = ""          # цвет пластика на карточке: "" — сам (слот ACE или цвет темы), #RRGGBB — выбранный
+    plastic: str = ""          # цвет пластика на карточке: "" — сам (слот ACE или цвет палитры), #RRGGBB — выбранный
 
     # Модули (окно «Модули»). Режимы: auto — как сообщает принтер, on — есть, off — нет, own — своё устройство
     camera: str = "auto"
@@ -53,9 +52,10 @@ class PrinterEntry:
 
 @dataclass
 class Settings:
-    theme: str = "workshop"        # тема (themes.py): workshop | glass
-    mode: str = "system"           # режим: system | dark | light
-    palettes: dict = field(default_factory=dict)   # какая палитра выбрана у каждой темы: {"workshop": "blueprint"}
+    # внешний вид, подробности в looks.py
+    theme: str = "system"          # тема: system | light | dark
+    look: str = "workshop"         # оформление: workshop | console | glass
+    palettes: dict = field(default_factory=dict)   # палитра каждого оформления: {"workshop": "blueprint"}
     sort: str = "need"             # порядок карточек: need | time | name | own
     animations: bool = True
     ready_temp: int = 35           # «можно снимать», когда стол остыл до этой температуры
@@ -88,10 +88,13 @@ class Config:
                 cfg.printers = [PrinterEntry(**{k: v for k, v in pr.items() if k in PrinterEntry.__dataclass_fields__})
                                 for pr in raw.get("printers", [])]
                 s = raw.get("settings", {})
-                if s.get("theme") in ("dark", "light", "system"):      # до 0.7 «тема» означала режим
-                    # в 0.6 тёмный режим включался сам, поэтому выбором человека его не считаем
-                    s["mode"] = "system" if s.get("look") and s["theme"] == "dark" else s["theme"]
-                    s["theme"] = "workshop"
+                if s.get("theme") in ("workshop", "console", "glass"):     # 0.7 и 0.8: theme и mode значили другое
+                    s["look"], s["theme"] = s["theme"], s.get("mode") or "system"
+                elif not isinstance(s.get("look"), str):
+                    # в 0.6 тёмная тема включалась сама, поэтому выбором человека её не считаем
+                    if s.get("look") and s.get("theme") == "dark":
+                        s["theme"] = "system"
+                    s.pop("look", None)
                 cfg.settings = Settings(**{k: v for k, v in s.items() if k in Settings.__dataclass_fields__})
             except Exception:
                 log.exception("Не удалось прочитать config.json — начинаю с пустых настроек")

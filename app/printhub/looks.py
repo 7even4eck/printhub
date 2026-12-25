@@ -1,8 +1,10 @@
-"""Оформление: темы, палитры, свои палитры (файлы .json в папке palettes рядом с настройками).
+"""Внешний вид программы. Три понятия, от общего к частному:
 
-Тема    — весь экран целиком: расстановка, шрифты, фон. «Мастерская», «Пульт» или «Спокойное стекло».
-Палитра — цвета внутри темы: по 9 цветов для тёмного и светлого режима. Остальные оттенки считаются сами.
-Режим   — как в системе, тёмный или светлый.
+Тема       — светлая, тёмная или как в системе. Выбирается один раз, под неё подстраивается остальное.
+Оформление — весь экран целиком: расстановка, шрифты, фон. «Мастерская», «Пульт» или «Спокойное стекло».
+Палитра    — цвета внутри оформления: по 9 для тёмной и для светлой темы. Остальные оттенки считаются сами.
+             Свои палитры лежат файлами .json в папке palettes рядом с настройками.
+
 Красный (беда), оранжевый (нагрев) и зелёная карточка «Можно снимать» одинаковы везде:
 по ним человек узнаёт, что случилось.
 """
@@ -13,11 +15,11 @@ from pathlib import Path
 
 from .paths import data_dir
 
-log = logging.getLogger("printhub.themes")
+log = logging.getLogger("printhub.looks")
 
-THEMES = {"workshop": "Мастерская", "console": "Пульт", "glass": "Спокойное стекло"}
+LOOKS = {"workshop": "Мастерская", "console": "Пульт", "glass": "Спокойное стекло"}
 
-# ключ, название, что красит. Этот же список видит человек в окне «Своя тема» и в памятке
+# ключ, название, что красит. Этот же список видит человек в окне «Своя палитра» и в памятке
 COLORS = [
     ("ground", "Фон окна", "Всё, что позади карточек"),
     ("grid", "Рисунок на фоне", "Сетка в «Мастерской», линии в «Пульте», хотенд в «Стекле»"),
@@ -32,11 +34,11 @@ COLORS = [
 KEYS = [c[0] for c in COLORS]
 
 
-MODES = {"system": "Как в системе", "dark": "Тёмный", "light": "Светлый"}
+THEMES = {"system": "Системная", "light": "Светлая", "dark": "Тёмная"}
 
 
-def _p(theme, name, dark, light):
-    return {"theme": theme, "name": name, "author": "", "colors": {"dark": dict(zip(KEYS, dark.split())), "light": dict(zip(KEYS, light.split()))}}
+def _p(look, name, dark, light):
+    return {"look": look, "name": name, "author": "", "colors": {"dark": dict(zip(KEYS, dark.split())), "light": dict(zip(KEYS, light.split()))}}
 
 
 #                      фон     рисунок карточка контур текст   тихий   будущие хотенд  пластик
@@ -88,7 +90,7 @@ BUILTIN = {
     },
 }
 
-# у каждой темы свои шрифты: обычный, полужирный, имена принтеров, крупные числа
+# у каждого оформления свои шрифты: обычный, полужирный, имена принтеров, крупные числа
 FONTS = {"workshop": ("Golos", "Golos Bold", "Sofia", "Sofia Heavy"), "console": ("Plex", "Plex Bold", "Plex Bold", "Plex Bold"),
          "glass": ("Onest", "Onest Bold", "Onest Bold", "Onest Bold")}
 
@@ -126,21 +128,21 @@ def visible_on(color, back, need=1.7):
 
 
 # ---------- палитра ----------
-def palette(pal: dict, dark_mode: bool) -> dict:
-    """9 цветов палитры для выбранного режима → все цвета программы."""
-    c = pal["colors"]["dark" if dark_mode else "light"]
-    glass = pal["theme"] == "glass"
+def palette(pal: dict, dark: bool) -> dict:
+    """9 цветов палитры для тёмной или светлой темы → все цвета программы."""
+    c = pal["colors"]["dark" if dark else "light"]
+    glass = pal["look"] == "glass"
     dark = luminance(c["card"]) < 0.25
     on_ground = max((c["text"], c["card"], "#FFFFFF", "#101312"), key=lambda x: (contrast(x, c["ground"]) >= 4.5, x == c["text"], contrast(x, c["ground"])))
     solid = mix(c["card"], c["text"], 0.05) if dark else c["card"]
-    p = dict(c, style=pal["theme"], dark=dark, radius={"glass": 22, "console": 3}.get(pal["theme"], 6), card_alpha=0.82 if glass else 1.0,
-             **dict(zip(("font", "font_b", "font_name", "font_num"), FONTS[pal["theme"]])),
+    p = dict(c, style=pal["look"], dark=dark, radius={"glass": 22, "console": 3}.get(pal["look"], 6), card_alpha=0.82 if glass else 1.0,
+             **dict(zip(("font", "font_b", "font_name", "font_num"), FONTS[pal["look"]])),
              on_ground=on_ground, on_ground_soft=mix(on_ground, c["ground"], 0.25),
              glass_solid=solid, sheet=solid, pill=mix(solid, c["text"], 0.09), track=mix(solid, c["text"], 0.22),
              fins=mix(c["head"], c["card"], 0.35), steam=c["muted"], ready="#17703A")
-    # состояния одинаковы во всех темах, отличается только яркость: на тёмном светлее, на светлом темнее
+    # состояния одинаковы везде, отличается только яркость: на тёмном светлее, на светлом темнее
     sets = dict(ok="#6FDD9A", warm="#FFA666", bad="#FF8A80"), dict(ok="#126B34", warm="#9A4300", bad="#B3261E")
-    p.update(max(sets, key=lambda x: min(contrast(v, b) for v in x.values() for b in ((c["card"], c["ground"]) if pal["theme"] == "console" else (c["card"],)))))
+    p.update(max(sets, key=lambda x: min(contrast(v, b) for v in x.values() for b in ((c["card"], c["ground"]) if pal["look"] == "console" else (c["card"],)))))
     return p
 
 
@@ -176,13 +178,13 @@ def guide_text() -> str:
 ЧТО ЗА ЧТО ОТВЕЧАЕТ
   name     Название палитры.
   author   Кто сделал. Можно не писать.
-  theme    Для какой темы: workshop (Мастерская), console (Пульт)
+  look     Для какого оформления: workshop (Мастерская), console (Пульт)
            или glass (Спокойное стекло).
-  dark     Цвета для тёмного режима.
-  light    Цвета для светлого режима. Можно сделать только один из двух,
-           тогда он будет и днём, и ночью.
+  dark     Цвета для тёмной темы.
+  light    Цвета для светлой темы. Можно сделать только один из двух,
+           тогда он подойдёт к обеим темам.
 
-ЦВЕТА В КАЖДОМ РЕЖИМЕ
+ЦВЕТА ДЛЯ КАЖДОЙ ТЕМЫ
 {rows}
 
 Цвет пишется так: # и шесть знаков, например #2FC46B.
@@ -196,7 +198,7 @@ def guide_text() -> str:
 
 
 def to_file(pal: dict) -> dict:
-    return {"printhub_palette": 1, "name": pal["name"], "author": pal.get("author", ""), "theme": pal["theme"],
+    return {"printhub_palette": 1, "name": pal["name"], "author": pal.get("author", ""), "look": pal["look"],
             "colors": {m: {k: pal["colors"][m][k] for k in KEYS} for m in ("dark", "light")}}
 
 
@@ -205,26 +207,26 @@ def check(raw) -> dict:
     got = raw.get("colors") if isinstance(raw, dict) else None
     if not isinstance(got, dict) or not any(isinstance(got.get(m), dict) for m in ("dark", "light")):
         raise ValueError("это не палитра PrintHub: в файле нет цветов dark или light")
-    theme = raw.get("theme", "workshop")
-    if theme not in THEMES:
-        raise ValueError(f"неизвестная тема «{str(theme)[:30]}»: нужна workshop, console или glass")
+    look = raw.get("look") or raw.get("theme") or "workshop"        # в 0.7 и 0.8 это поле называлось theme
+    if look not in LOOKS:
+        raise ValueError(f"неизвестное оформление «{str(look)[:30]}»: нужно workshop, console или glass")
     titles, colors = {k: n for k, n, _ in COLORS}, {}
-    for m, word in (("dark", "тёмный"), ("light", "светлый")):
+    for m, word in (("dark", "тёмная"), ("light", "светлая")):
         if not isinstance(got.get(m), dict):
             continue
-        colors[m] = dict(BUILTIN[theme]["main"]["colors"][m])
+        colors[m] = dict(BUILTIN[look]["main"]["colors"][m])
         for k, v in got[m].items():
             if k not in titles:
                 continue
             if not isinstance(v, str) or not HEX.match(v.strip()):
-                raise ValueError(f"цвет «{titles[k]}» ({k}, {word} режим) записан неверно: {str(v)[:30]}. Нужно так: #2FC46B")
+                raise ValueError(f"цвет «{titles[k]}» ({k}, {word} тема) записан неверно: {str(v)[:30]}. Нужно так: #2FC46B")
             colors[m][k] = v.strip().upper()
     colors.setdefault("dark", dict(colors.get("light", {})))
     colors.setdefault("light", dict(colors["dark"]))
 
     def text(key, n):
         return re.sub(r"\s+", " ", str(raw.get(key) or "")).strip()[:n]
-    return {"name": text("name", 40) or "Без названия", "author": text("author", 40), "theme": theme, "colors": colors}
+    return {"name": text("name", 40) or "Без названия", "author": text("author", 40), "look": look, "colors": colors}
 
 
 def read(path) -> dict:
@@ -269,14 +271,14 @@ def delete(key: str):
         (folder() / f"{key[4:]}.json").unlink(missing_ok=True)
 
 
-def get(theme: str, key: str) -> dict:
-    """Палитра темы по id. Если своя пропала или сломалась — стандартная."""
-    theme = theme if theme in BUILTIN else "workshop"
+def get(look: str, key: str) -> dict:
+    """Палитра оформления по id. Если своя пропала или сломалась — стандартная."""
+    look = look if look in BUILTIN else "workshop"
     if key.startswith("own:") and not re.search(r"[\\/]", key):
         try:
             pal = read(folder() / f"{key[4:]}.json")
-            if pal["theme"] == theme:
+            if pal["look"] == look:
                 return pal
         except (ValueError, OSError) as e:
             log.warning("Палитра %s не открылась (%s), беру стандартную", key, e)
-    return BUILTIN[theme].get(key) or BUILTIN[theme]["main"]
+    return BUILTIN[look].get(key) or BUILTIN[look]["main"]

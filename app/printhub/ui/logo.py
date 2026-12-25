@@ -2,7 +2,7 @@
 import flet as ft
 import flet.canvas as cv
 
-from ..themes import contrast, luminance
+from ..looks import contrast, luminance
 
 W, H = 628, 226
 # контуры букв (DejaVu Sans Bold), команды как в SVG
