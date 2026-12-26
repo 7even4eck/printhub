@@ -1,10 +1,10 @@
 [project]
 name = "printhub"
-version = "0.9.1"
+version = "0.10.0"
 description = "PrintHub — одно окно для всех 3D-принтеров в локальной сети"
 authors = [{ name = "7even4eck and Claude (Anthropic)" }]
 requires-python = ">=3.11"
-dependencies = ["flet==1.1.4", "websockets>=15", "av>=14.2", "paho-mqtt>=2.1", "cryptography>=42", "win11toast>=0.35; sys_platform == 'win32'"]
+dependencies = ["flet==1.1.4", "websockets>=15", "av>=14.2", "paho-mqtt>=2.1", "cryptography>=42", "win11toast>=0.35; sys_platform == 'win32'", "pystray==0.19.5; sys_platform == 'win32'", "pillow>=10; sys_platform == 'win32'"]
 
 [tool.flet]
 product = "PrintHub"

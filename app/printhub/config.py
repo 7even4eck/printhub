@@ -65,6 +65,7 @@ class Settings:
     notify_error: bool = True
     notify_offline: bool = False
     notify_sound: bool = True
+    on_close: str = "ask"          # крестик окна: ask — спросить, tray — спрятать к часам, exit — закрыть программу
     camera_snapshots: bool = False # кнопка «Снимок» в окне камеры
     subnets: list = field(default_factory=list)   # дополнительные сети для поиска, напр. "192.168.1.0/24"
 

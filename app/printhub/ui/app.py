@@ -2,7 +2,9 @@
 import asyncio
 import json
 import logging
+import os
 import re
+import threading
 import time
 import urllib.request
 import webbrowser
@@ -25,7 +27,8 @@ from .. import manual
 from ..logs import export_logs
 from ..netinfo import mac_for
 from ..notify import system_notify
-from .. import taskbar
+from .. import instance, taskbar
+from ..tray import Tray, quiet_text
 from ..paths import data_dir, is_portable, assets_dir
 from . import theme as T
 from .camera_view import CameraView, make_player
@@ -89,6 +92,10 @@ class PrintHubApp:
         self.slots: list[Slot] = []
         self.last_scan = 0.0
         self.scanning = False
+        self.tray = None                 # значок у часов
+        self.hidden = False              # окно спрятано к часам
+        self.quiet_until = 0.0           # «Не беспокоить» до этого времени
+        self.fmt_time = fmt_time
         self.panel = None                # панель справа в оформлении «Пульт»
         self.file_picker = ft.FilePicker()
         page.services.append(self.file_picker)
@@ -131,9 +138,12 @@ class PrintHubApp:
         """Значок на панели задач: подложка под цвет панели, галочка «можно снимать» или знак ошибки."""
         dark = taskbar.taskbar_dark(self.page.platform_brightness == ft.Brightness.DARK)
         path = taskbar.icon_path(dark, taskbar.state_of(s.view for s in self.slots))
-        if path == getattr(self, "_icon", None):
+        same, self._icon = path == getattr(self, "_icon", None), path
+        if self.tray:
+            self.tray.refresh()
+        if same:
             return
-        self._icon = self.page.window.icon = path
+        self.page.window.icon = path
         if update:
             try:
                 self.page.update()
@@ -395,8 +405,125 @@ class PrintHubApp:
         for entry in self.cfg.printers:
             self._add_slot(entry, save=False)
         self.refresh_grid()
+        self._start_tray()
         self.page.run_task(self.anim_loop)
         self.page.run_task(self.watch_loop)
+
+    # ---------- окно и значок у часов ----------
+    def _start_tray(self):
+        loop = asyncio.get_running_loop()
+
+        def call(fn):
+            """Действие из чужого потока выполнить в потоке программы."""
+            def safe():
+                try:
+                    fn()
+                except Exception:
+                    log.exception("Действие из меню не выполнено")
+            loop.call_soon_threadsafe(safe)
+        self.call = call
+        instance.on_show, instance.on_quit = lambda: call(self.show_window), lambda: call(self.quit)
+        if self.page.web:
+            return
+        tray = Tray(self, call)
+        if tray.start():
+            self.tray = tray
+            tray.refresh()
+            self.page.window.prevent_close = True
+        self.page.window.on_event = self._on_window
+
+    def _on_window(self, e):
+        if e.type == ft.WindowEventType.CLOSE and self.tray:
+            how = self.cfg.settings.on_close
+            if how == "tray" and self.tray.icon:
+                self.hide_window()
+            elif how == "exit" or not self.tray.icon:
+                self.quit()
+            else:
+                self.ask_close()
+
+    def ask_close(self):
+        if getattr(self, "_asking", False):               # крестик нажали ещё раз: вопрос уже на экране
+            return
+        self._asking = True
+
+        def choose(how):
+            self._asking = False
+            self.cfg.settings.on_close = how
+            self.cfg.save()
+            self.close()
+            self.hide_window() if how == "tray" else self.quit()
+        text = ("PrintHub может остаться работать значком у часов: будет следить за принтерами и присылать уведомления. "
+                "Если значка не видно, нажмите стрелку «^» рядом с часами. Принтеры печатают в любом случае.\n\n"
+                "Запомню ваш выбор, поменять его можно в настройках.")
+        dlg = self._dialog("Спрятать или закрыть?", ft.Text(text, width=420),
+                           [ft.TextButton("Закрыть программу", on_click=lambda _: choose("exit")),
+                            ft.FilledButton("Спрятать к часам", on_click=lambda _: choose("tray"))])
+        dlg.on_dismiss = lambda e: setattr(self, "_asking", False)
+        self.page.show_dialog(dlg)
+
+    def hide_window(self):
+        self.hidden = True
+        self.page.window.visible = False
+        self.page.window.skip_task_bar = True
+        self.page.update()
+        log.info("Окно спрятано к часам")
+
+    def show_window(self, slot=None, what=""):
+        """Показать окно и, если просили, сразу нужное: принтер, камеру, вопрос об остановке, настройки."""
+        async def go():
+            w = self.page.window
+            w.visible, w.skip_task_bar, w.minimized = True, False, False
+            self.hidden = False
+            self.page.update()
+            try:
+                await w.to_front()
+            except Exception as ex:
+                log.debug("Окно не вышло вперёд: %s", ex)
+            self.refresh_grid()
+            if slot in self.slots:
+                {"camera": self.open_camera, "stop": self.ask_stop}.get(what, lambda s: self.open_printer(s.card))(slot)
+            elif what == "settings":
+                self.open_settings()
+        self._bg(go())
+
+    def quit(self):
+        """Закрыть программу совсем. Нагрев, включённый из панели управления, выключаем: следить за ним будет некому."""
+        if getattr(self, "_leaving", False):
+            return
+        self._leaving = True
+
+        async def go():
+            for s in self.slots:
+                st = s.driver.state
+                if s.heat_touch and st.online and manual.mode(st) == "idle" and (st.nozzle_target or st.bed_target):
+                    try:
+                        await asyncio.wait_for(s.driver.set_nozzle(0), 3)
+                        await asyncio.wait_for(s.driver.set_bed(0), 3)
+                        log.info("%s: нагрев выключен перед закрытием", s.entry.title)
+                    except Exception:
+                        log.exception("Нагрев не выключился")
+            for s in self.slots:
+                try:
+                    await asyncio.wait_for(s.driver.close(), 2)
+                except (Exception, asyncio.CancelledError):
+                    pass
+            if self.tray:
+                self.tray.stop()
+            log.info("PrintHub закрыт")
+            threading.Timer(4, os._exit, (0,)).start()      # если окно почему-то не закроется само
+            self.page.window.prevent_close = False
+            self.page.update()
+            try:
+                await self.page.window.destroy()
+            except Exception as ex:                  # окно закрылось раньше, чем ответило
+                log.debug("Окно закрылось: %s", ex)
+        self._bg(go())
+
+    def set_quiet(self, until: float):
+        self.quiet_until = until
+        q = quiet_text(until)
+        self.toast(f"Уведомлений не будет: {q}. Об ошибке всё равно сообщу" if q else "Уведомления снова включены")
 
     def _add_slot(self, entry: PrinterEntry, save=True):
         slot = Slot(entry)
@@ -484,7 +611,9 @@ class PrintHubApp:
             msg = (f"{name}: нет связи", "Принтер пропал из сети")
         if msg:
             log.info("Уведомление: %s — %s", *msg)
-            system_notify(msg[0], msg[1], sound=s.notify_sound, icon_path=str(assets_dir() / "icon.png"))
+            if new == "error" or time.time() >= self.quiet_until:       # «Не беспокоить» не прячет только ошибки
+                system_notify(msg[0], msg[1], sound=s.notify_sound, icon_path=str(assets_dir() / "icon.png"),
+                              on_click=lambda: self.call(lambda: self.show_window(slot)))
             self.toast(f"{msg[0]}. {msg[1]}")
 
     async def find_mac(self, slot: Slot):
@@ -527,6 +656,9 @@ class PrintHubApp:
         task.add_done_callback(self._tasks.discard)
 
     def toast(self, text: str):
+        if self.hidden:
+            log.info("%s", text)
+            return
         p = self.pal
         try:
             self.page.show_dialog(ft.SnackBar(ft.Text(text, color=p["text"]), bgcolor=p["sheet"],
@@ -544,8 +676,9 @@ class PrintHubApp:
                     if slot.view == "done" and now - slot.done_at >= 4 and slot.driver:
                         self.on_state(slot, slot.driver.state)
                         continue
-                    c.redraw(now)
-            if self.panel and self.panel.animated and self.panel.state is not None:
+                    if not self.hidden:
+                        c.redraw(now)
+            if not self.hidden and self.panel and self.panel.animated and self.panel.state is not None:
                 self.panel.redraw(now)
             await asyncio.sleep(1 / 15)
 
@@ -1149,8 +1282,13 @@ class PrintHubApp:
         subnets = ft.TextField(label="Дополнительные сети для поиска (через запятую)", value=", ".join(s.subnets),
                                hint_text="обычно не нужно, находятся сами")
 
+        on_close = ft.Dropdown(label="Когда закрываю окно крестиком", value=s.on_close, width=320, visible=bool(self.tray), options=[
+            ft.DropdownOption(key="tray", text="Спрятать к часам"), ft.DropdownOption(key="exit", text="Закрыть программу"),
+            ft.DropdownOption(key="ask", text="Спросить")])
+
         def save(_):
             s.animations = anim.value
+            s.on_close = on_close.value
             try:
                 s.ready_temp = max(20, min(80, int(ready.value)))
             except ValueError:
@@ -1175,7 +1313,7 @@ class PrintHubApp:
 
         look_box = look.section()
         dlg = look.dlg = self._dialog("Настройки", ft.Column([
-            look_box, anim, ft.Divider(),
+            look_box, anim, on_close, ft.Divider(),
             ft.Text("Печать", weight=ft.FontWeight.W_600), ready,
             ft.Text("Уведомления", weight=ft.FontWeight.W_600), *boxes.values(),
             ft.Text("Камера", weight=ft.FontWeight.W_600), shots,

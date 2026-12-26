@@ -13,6 +13,10 @@ def run():
     if web_port:
         ft.run(main, assets_dir=str(assets_dir()), view=ft.AppView.WEB_BROWSER, port=int(web_port), no_cdn=True)
     else:
+        from . import instance
+        if instance.already_running():
+            return
+        instance.listen()
         ft.run(main, assets_dir=str(assets_dir()))
 
 
