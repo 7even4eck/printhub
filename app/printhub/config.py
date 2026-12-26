@@ -74,6 +74,7 @@ class Settings:
     notify_offline: bool = False
     notify_sound: bool = True
     on_close: str = "ask"          # крестик окна: ask — спросить, tray — спрятать к часам, exit — закрыть программу
+    keep_files: bool = True        # сами копируем файлы с принтеров в папку программы (archive.py)
     camera_snapshots: bool = False # кнопка «Снимок» в окне камеры
     subnets: list = field(default_factory=list)   # дополнительные сети для поиска, напр. "192.168.1.0/24"
 

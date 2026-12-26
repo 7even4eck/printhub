@@ -2,7 +2,6 @@
 import asyncio
 import logging
 import os
-import re
 import sys
 import threading
 import time
@@ -27,6 +26,7 @@ from ..sorting import KEYS, PLASTICS, arrange, describe
 from .. import autostart, instance, taskbar
 from ..tray import Tray, quiet_text
 from ..paths import assets_dir
+from ..archive import Archive, safe as safe_name
 from . import theme as T
 from .camera_view import CameraView, make_player
 from .control_view import ControlView
@@ -35,6 +35,7 @@ from .buttons import bed_icon, button, nozzle_icon
 from .card import GlassCard, PrinterCard, fmt_time
 from .console_view import PANEL, ROW_MAX, ROW_MIN, ConsolePanel, ConsoleRow, header_row
 from .about_view import AboutView
+from .restore_view import RestoreView
 from .hint import CardHint, FileHint
 from .logo import logo
 from . import ember_words
@@ -106,6 +107,7 @@ class PrintHubApp:
         page.services.append(self.file_picker)
         self.clipboard = ft.Clipboard()
         self.cameras = CameraServer(self.cfg.settings)
+        self.archive = Archive(self)
         page.services.append(self.clipboard)
 
     # ---------- оформление ----------
@@ -173,7 +175,7 @@ class PrintHubApp:
         self.head_txt = ft.Text(size=19, color=p["on_ground"], max_lines=2, overflow=ft.TextOverflow.ELLIPSIS)
         self.pet = self._mascot(56, p["ground"], mood_of(s.view for s in self.slots))
         self.head_txt.expand = True
-        self.head_box = ft.Container(ft.Row(([self.pet.root] if self.pet else []) + [self.head_txt], spacing=14), expand=True, padding=ft.Padding(20, 0, 12, 0))
+        self.head_box = ft.Container(ft.Row(([self._press(self.pet)] if self.pet else []) + [self.head_txt], spacing=14), expand=True, padding=ft.Padding(20, 0, 12, 0))
         shape = ft.RoundedRectangleBorder(radius=min(12, p["radius"]))
         btn_style = ft.ButtonStyle(shape=shape, bgcolor=p["on_ground"], color=p["ground"], padding=ft.Padding(18, 0, 18, 0),
                                    text_style=ft.TextStyle(size=16, font_family=p["font_b"]))
@@ -181,6 +183,8 @@ class PrintHubApp:
         def tool(icon, tip, on_click):
             return ft.IconButton(icon, tooltip=tip, icon_color=p["on_ground"], width=44, height=44, on_click=on_click,
                                  style=ft.ButtonStyle(shape=shape))
+        # помощника не видно (выключен или окно узкое) — его работу берёт на себя значок
+        model = self.model_btn = tool(ft.Icons.VIEW_IN_AR_OUTLINED, "Модель из G-code", lambda e: self.open_restore())
         header = ft.Row([
             self.door.wrap(logo(p, p["ground"], 50)), self.head_box,
             ft.Row([ft.OutlinedButton("Порядок", icon=ft.Icons.SORT_ROUNDED, height=44, on_click=lambda e: self.open_sort(),
@@ -189,6 +193,7 @@ class PrintHubApp:
                     ft.FilledButton("Добавить", height=44, tooltip="Добавить принтер", on_click=lambda e: self.open_add(), style=btn_style) if words else
                     ft.IconButton(ft.Icons.ADD_ROUNDED, tooltip="Добавить принтер", width=44, height=44, icon_color=p["ground"], on_click=lambda e: self.open_add(),
                                   style=ft.ButtonStyle(shape=shape, bgcolor=p["on_ground"])),
+                    model,
                     tool(ft.Icons.REFRESH, "Найти принтеры заново", lambda e: self.page.run_task(self.rediscover, True)),
                     tool(ft.Icons.TUNE, "Настройки", lambda e: self.open_settings()),
                     tool(ft.Icons.INFO_OUTLINE, "О приложении", lambda e: self.open_about())], spacing=6, tight=True),
@@ -199,7 +204,7 @@ class PrintHubApp:
         self.host = self._mascot(230, p["ground"])          # встречает, пока принтеров нет
         self.empty = ft.Container(
             ft.Column([
-                self.host.root if self.host else ft.Icon(ft.Icons.PRINT_OUTLINED, size=56, color=p["on_ground_soft"]),
+                self._press(self.host) if self.host else ft.Icon(ft.Icons.PRINT_OUTLINED, size=56, color=p["on_ground_soft"]),
                 ft.Text("Принтеров пока нет", size=22, weight=ft.FontWeight.W_700, color=p["on_ground"]),
                 ft.Text("PrintHub найдёт принтеры Creality и Anycubic в вашей сети. Принтеры и компьютер должны быть в одной сети.",
                         size=14, color=p["on_ground_soft"], text_align=ft.TextAlign.CENTER),
@@ -258,12 +263,18 @@ class PrintHubApp:
         st = self.cfg.settings
         return Mascot(st.mascot, self.pal, back, width, mood, st.animations, lounge=lounge) if st.mascot in MASCOTS or self.door.here else None
 
+    def _press(self, pet):
+        """Маскот на главном экране: нажали — открывается «Модель из G-code»."""
+        pet.box = ft.GestureDetector(pet.root, mouse_cursor=ft.MouseCursor.CLICK, on_tap=lambda e: self.open_restore())
+        return pet.box
+
     def _pet_mood(self):
         """Настроение маскота вверху: по всем принтерам сразу."""
+        self.model_btn.visible = not (self.pet and self.win[0] >= 760 and self.slots) and not (self.host and not self.slots)
         if self.pet:
             self.pet.mood = mood_of(s.view for s in self.slots)
-            self.pet.root.visible = bool(self.slots) and self.win[0] >= 760      # в узком окне место нужнее словам, на пустом экране есть большой
-            self.pet.root.tooltip = f"{self.pet.name}: {ember_words.idle(self.pet.mood) if self.door.here else MOODS[self.pet.mood]}"
+            self.pet.box.visible = self.pet.root.visible = bool(self.slots) and self.win[0] >= 760      # в узком окне место нужнее словам, на пустом экране есть большой
+            self.pet.root.tooltip = f"{self.pet.name}: {ember_words.idle(self.pet.mood) if self.door.here else MOODS[self.pet.mood]}\nНажмите: верну модель из G-code"
             self.pet.tick(time.time())
 
     def _items(self):
@@ -545,6 +556,7 @@ class PrintHubApp:
         self._start_tray()
         self.page.run_task(self.anim_loop)
         self.page.run_task(self.watch_loop)
+        self.page.run_task(self.archive.run)
 
     # ---------- окно и значок у часов ----------
     def _start_tray(self):
@@ -1029,8 +1041,7 @@ class PrintHubApp:
             if slot.downloading:
                 self.toast("Дождитесь конца прошлого копирования")
                 return
-            # имя на принтере может содержать знаки, запрещённые в Windows
-            safe = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip(" .") or "file.gcode"
+            safe = safe_name(name)
             path = await self.file_picker.save_file(dialog_title="Куда сохранить файл с принтера", file_name=safe)
             if not path:
                 return
@@ -1071,6 +1082,8 @@ class PrintHubApp:
             self.page.update()
             try:
                 name = await d.upload(path)
+                if self.cfg.settings.keep_files:
+                    await asyncio.to_thread(self.archive.put, slot.entry, name, path)
                 pic = await asyncio.to_thread(previews.from_file, path)
                 if pic:
                     previews.save(slot.entry.hostname, name, os.path.getsize(path), pic)
@@ -1517,6 +1530,7 @@ class PrintHubApp:
               ("notify_error", "Ошибка"), ("notify_offline", "Принтер пропал из сети"), ("notify_sound", "Звук уведомлений")]
         boxes = {k: ft.Checkbox(label=t, value=getattr(s, k)) for k, t in nf}
         shots = ft.Checkbox(label="Кнопка «Снимок» в окне камеры", value=s.camera_snapshots)
+        keep = ft.Switch(label="Сохранять файлы с принтеров на компьютер", value=s.keep_files, tooltip="Копирует сам, пока принтер свободен. У каждого принтера своя папка")
         subnets = ft.TextField(label="Дополнительные сети для поиска (через запятую)", value=", ".join(s.subnets),
                                hint_text="обычно не нужно, находятся сами")
 
@@ -1564,7 +1578,7 @@ class PrintHubApp:
                 pass
             for k, b in boxes.items():
                 setattr(s, k, b.value)
-            s.camera_snapshots = shots.value
+            s.camera_snapshots, s.keep_files = shots.value, keep.value
             s.subnets = [x.strip() for x in (subnets.value or "").split(",") if x.strip()]
             self.cfg.save()
             self.close()
@@ -1584,13 +1598,16 @@ class PrintHubApp:
         dlg = look.dlg = self._dialog("Настройки", ft.Column([
             look_box, ft.Text("Маскот", weight=ft.FontWeight.W_600), tiles, ft.Row([anim, labels], wrap=True, spacing=24), ft.Divider(),
             ft.Text("Окно", weight=ft.FontWeight.W_600, visible=bool(self.tray)), on_close, boot,
-            ft.Text("Печать", weight=ft.FontWeight.W_600), ready,
+            ft.Text("Печать", weight=ft.FontWeight.W_600), ready, keep,
             ft.Text("Уведомления", weight=ft.FontWeight.W_600), *boxes.values(),
             ft.Text("Камера", weight=ft.FontWeight.W_600), shots,
             ft.Text("Сеть", weight=ft.FontWeight.W_600), subnets,
         ], tight=True, spacing=10, width=min(724, self.win[0] - 90), scroll=ft.ScrollMode.AUTO, height=min(620, self.win[1] - 190)),
             [ft.TextButton("Отмена", on_click=cancel), ft.FilledButton("Сохранить", on_click=save)])
         self.page.show_dialog(dlg)
+
+    def open_restore(self):
+        RestoreView(self).open()
 
     def open_about(self, section="main"):
         AboutView(self, section).open()

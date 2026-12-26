@@ -12,7 +12,7 @@ from datetime import datetime
 
 import flet as ft
 
-from .. import REPO, REPO_URL, VERSION, looks, manual
+from .. import REPO, REPO_URL, VERSION, archive, looks, manual
 from ..logs import export_logs
 from ..paths import data_dir, is_portable, real
 from . import theme as T
@@ -226,6 +226,8 @@ class AboutView:
                 self.h("Полезно знать"),
                 self.line(I.MOUSE_OUTLINED, "Задержите мышку", "На карточке появятся файл, слой и температуры, на имени файла картинка модели, на любом значке подсказка."),
                 self.line(I.FOLDER_OUTLINED, "Файлы на принтере", "В окне принтера: стрелка вниз копирует файл на компьютер, треугольник запускает печать. Anycubic свои файлы по сети не отдаёт."),
+                self.line(I.VIEW_IN_AR_OUTLINED, "Модель из G-code", "Нажмите на помощника вверху главного экрана, выберите файл, и он соберёт деталь обратно: STEP для CAD, STL или 3MF для слайсера."),
+                self.line(I.SAVE_OUTLINED, "Копии файлов", f"Пока принтер свободен, PrintHub сам копирует его файлы в папку «{archive.NAME}» рядом с программой. Выключить можно в настройках."),
                 self.line(I.CHECK_ROUNDED, "«Деталь снята»", "Нажмите, когда забрали деталь: принтер снова станет свободным."),
                 self.line(I.SORT_ROUNDED, "Порядок", "Слева главное, справа что внутри. Второе нажатие переворачивает. «Свой порядок» включает перетаскивание карточек."),
                 self.line(I.OPEN_WITH_ROUNDED, "Управление", f"Оси, нагрев, обдув, замена пластика. Двигаться можно только на свободном принтере. Забытый нагрев выключится сам через {manual.AUTO_OFF // 60} минут."),
