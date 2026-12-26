@@ -899,7 +899,11 @@ class PrintHubApp:
         slot = next(s for s in self.slots if s.card is card)
         d, p = slot.driver, self.pal
         st = d.state
-        files_list = ft.ListView(height=220, spacing=4)
+        files_list = ft.ListView(spacing=4)
+
+        def fit_files():
+            """Списку файлов всё место, что осталось в окне от остального."""
+            files_list.height = max(200, self.win[1] - 475 - (45 if st.ace else 0) - (40 if net.visible else 0))
         busy = ft.ProgressRing(width=18, height=18, visible=False)
         info = ft.Text(size=13, color=p["muted"])
 
@@ -1079,6 +1083,7 @@ class PrintHubApp:
 
         def toggle_net(_):
             net.visible = not net.visible
+            fit_files()
             net_btn.icon = ft.Icons.ERROR_ROUNDED if net.visible else ft.Icons.ERROR_OUTLINE_ROUNDED
             net_btn.tooltip = "Скрыть адреса" if net.visible else "Адреса в сети: IP и MAC"
             self.page.update()
@@ -1092,14 +1097,21 @@ class PrintHubApp:
             ft.FilledButton("Загрузить файл и напечатать", icon=ft.Icons.UPLOAD_FILE, on_click=upload),
             info,
         ], tight=True, spacing=10, width=460, scroll=ft.ScrollMode.AUTO)
-        dlg = self._dialog(slot.entry.title, content, [
-            button(p, words, ft.Icons.EXTENSION_OUTLINED, "Модули", lambda _: self.open_modules(slot), "plain", "Камера, лампа и другие модули", 40),
-            button(p, words, ft.Icons.DELETE_OUTLINE, "Убрать", lambda _: confirm(
-                "Убрать принтер?", "Принтер исчезнет из PrintHub (сам принтер не изменится). Вернуть можно через «Добавить принтер».",
-                lambda: self.remove_slot(slot)), "plain", "Убрать принтер из списка", 40),
-            ft.TextButton("Закрыть", on_click=lambda _: self.close())])
+        def top(icon, tip, on_click):
+            return ft.IconButton(icon, icon_color=p["muted"], icon_size=24, tooltip=tip, on_click=on_click)
+        fit_files()
+        dlg = self._dialog(slot.entry.title, content, [])
         dlg.title.expand, dlg.title.no_wrap, dlg.title.overflow = True, True, ft.TextOverflow.ELLIPSIS
-        dlg.title = ft.Row([dlg.title, net_btn], width=460)
+        # от частого к редкому; «Закрыть» всегда крайняя справа и отделена от «Убрать», чтобы не промахнуться
+        dlg.title = ft.Row([
+            dlg.title,
+            top(ft.Icons.EXTENSION_OUTLINED, "Модули: камера, лампа и другие", lambda _: self.open_modules(slot)),
+            net_btn,
+            top(ft.Icons.DELETE_OUTLINE, "Убрать принтер из списка", lambda _: confirm(
+                "Убрать принтер?", "Принтер исчезнет из PrintHub (сам принтер не изменится). Вернуть можно через «Добавить принтер».",
+                lambda: self.remove_slot(slot))),
+            ft.Container(width=1, height=24, bgcolor=p["edge"], margin=ft.Margin(6, 0, 6, 0)),
+            top(ft.Icons.CLOSE_ROUNDED, "Закрыть", lambda _: self.close())], width=460, spacing=0)
         self.page.show_dialog(dlg)
         if st.online:
             self.page.run_task(load_files)
