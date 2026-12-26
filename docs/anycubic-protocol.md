@@ -7,6 +7,7 @@
 | Вход: `GET :18910/info` → подписанный `POST` → MQTT TLS `:9883` | ✅ |
 | `info/query`: состояние (`free`), температуры, скорость, вентилятор, последняя печать | ✅ |
 | `file/listLocal`: имя, размер, дата | ✅ |
+| `file/fileDetails` `{"root":"local","filename":…}`: картинка модели в `file_details.png_image` / `thumbnail` (base64) | по данным проектов kobra-lan-monitor и kobra-lan-cli; у нас ещё не проверено |
 | Камера: `http://IP:18088/flv` (поле `urls.rtspUrl`) | адрес есть, видео не проверено |
 | `multiColorBox/getInfo` (ACE Pro) | ответ приходит, список пустой — так и должно быть, на этом принтере ACE нет. С ACE не проверено |
 | Подсветка | лампы нет: `lights: null`, на команду — код 10348 `camera light open fail` |

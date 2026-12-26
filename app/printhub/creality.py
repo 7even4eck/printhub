@@ -18,6 +18,8 @@ from pathlib import Path
 
 import websockets  # версия 15+: параметр proxy=None отключает системный прокси для локальной сети
 
+from . import previews
+
 log = logging.getLogger("printhub.creality")
 GCODE_DIR = "/usr/data/printer_data/gcodes"
 
@@ -407,6 +409,27 @@ class CrealityPrinter:
             raise IOError(f"Принтер ответил {status}: {resp!r}")
         return name
 
+
+    async def picture(self, name: str) -> bytes | None:
+        """Картинка модели из файла на принтере. Читаем только края файла. None — картинки в файле нет."""
+        url = f"http://{self.ip}/downloads/gcode/{urllib.request.quote(name, safe='')}"
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+        def work():
+            data = b""
+            with opener.open(urllib.request.Request(url, headers={"Range": f"bytes=0-{previews.HEAD - 1}"}), timeout=15) as r:
+                if "text/html" in r.headers.get("Content-Type", ""):
+                    raise FileNotFoundError("принтер прислал страницу вместо файла")
+                while len(data) < previews.HEAD and (chunk := r.read(65_536)):
+                    data += chunk
+                    if previews.enough(data):
+                        break
+            pic = previews.find(data)
+            if pic:
+                return pic
+            with opener.open(urllib.request.Request(url, headers={"Range": f"bytes=-{previews.TAIL}"}), timeout=15) as r:
+                return previews.find(r.read(previews.TAIL)) if r.status == 206 else None      # 200 — отдаёт только целиком, не качаем
+        return await asyncio.to_thread(work)
 
     async def download(self, name: str, target: str, on_progress=None):
         """Копирует файл с принтера на компьютер. Тем же адресом пользуется Creality Print.

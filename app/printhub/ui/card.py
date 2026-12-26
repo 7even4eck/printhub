@@ -231,7 +231,7 @@ class CardBase:
         p = self.pal
         cut = dict(no_wrap=True, overflow=ft.TextOverflow.ELLIPSIS)
         self.name_txt = ft.Text(font_family=p["font_name"], expand=True, **cut)
-        self.edit_btn = ft.IconButton(ft.Icons.EDIT_OUTLINED, icon_size=17, tooltip="Имя, место и цвет пластика", width=36, height=36, opacity=0)
+        self.edit_btn = ft.IconButton(ft.Icons.EDIT_OUTLINED, icon_size=17, tooltip="Имя, место и цвет пластика", width=36, height=36, opacity=0, on_hover=self._on_badge)
         self.status_txt = ft.Text(size=16, font_family=p["font_b"], **cut)
         self.pct_txt = ft.Text(font_family=p["font_num"], no_wrap=True, style=ft.TextStyle(height=1.0))
         self.time_txt = ft.Text(size=18, font_family=p["font_b"], max_lines=2, overflow=ft.TextOverflow.ELLIPSIS)
@@ -248,6 +248,11 @@ class CardBase:
         self.bed_txt = ft.Text(size=14, font_family=p["font_b"], color=p["text"])
         self.ip_chip, self.ip_val = self._net_chip("IP")
         self.mac_chip, self.mac_val = self._net_chip("MAC")
+
+    hint_picture = None
+
+    def hint_shown(self):
+        """Подсказка показалась. Карточке догружать нечего."""
 
     def hint_rows(self):
         """Подробности для подсказки у мышки: (заголовок, пояснение, [(значок, имя, значение)])."""
@@ -345,6 +350,8 @@ class CardBase:
 
     def _on_badge(self, e):
         self.on_badge = e.data is True or str(e.data).lower() == "true"
+        if self.on_badge and self.hint:
+            self.hint.leave(self)
 
     def set_hover(self, inside: bool, update=True):
         if inside == self.hovered:

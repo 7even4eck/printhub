@@ -19,7 +19,7 @@ import flet.canvas as cv
 
 from .. import VERSION, REPO, REPO_URL
 from ..config import Config, PrinterEntry
-from .. import creality, looks
+from .. import creality, looks, previews
 from ..anycubic import AnycubicPrinter, material_of, read_paints
 from ..camera import CameraServer
 from ..creality import CrealityPrinter
@@ -39,7 +39,7 @@ from .look_view import LookView
 from .buttons import bed_icon, button, nozzle_icon
 from .card import GlassCard, PrinterCard, fmt_time
 from .console_view import PANEL, ROW_MAX, ROW_MIN, ConsolePanel, ConsoleRow, header_row
-from .hint import CardHint
+from .hint import CardHint, FileHint
 from .logo import logo
 from .layout import GAP, HEAD, columns, grouped, headline, side_by_side, tile
 
@@ -66,6 +66,7 @@ class Slot:
         self.heat_touch = 0.0        # когда последний раз управляли вручную: забытый нагрев выключаем сами
         self.print_temp = 0          # температура сопла в последней печати
         self.own_light = False       # своя лампа: что мы включали в последний раз
+        self.picture_lock = asyncio.Lock()
         self.mac_tried_at = 0.0      # когда последний раз пытались узнать MAC
 
 
@@ -942,6 +943,15 @@ class PrintHubApp:
                 confirm("Начать печать?", f"«{name}» на принтере {slot.entry.title}. Стол свободен?",
                         lambda: self.page.run_task(act, d.start_print(name), "Печать запущена"))
 
+        # подсказка с картинкой живёт внутри окна: поверх окон подсказки главного экрана не видны
+        file_hint, under = CardHint(self.page, lambda: (460, self.win[1] - 156)), {"file": None}
+        file_hint.style(self.dark)
+
+        def move(e):
+            x, y = e.local_position.x, e.local_position.y
+            if under["file"]:
+                file_hint.move(under["file"], x, y)
+
         async def load_files(_=None):
             busy.visible = True
             files_list.controls = [ft.Text("Загружаю список…", color=p["muted"])]
@@ -952,11 +962,21 @@ class PrintHubApp:
                 files = []
                 say(f"Не получилось: {ex}")
             busy.visible = False
+
+            def over(e, tip):
+                if e.data is True or str(e.data).lower() == "true":
+                    under["file"] = tip
+                elif under["file"] is tip:
+                    under["file"] = None
+                    file_hint.leave(tip)
+            file_hint.leave()
             files_list.controls = [
                 ft.Container(ft.Row([
-                    ft.Column([ft.Text(f["name"], size=13, weight=ft.FontWeight.W_600, no_wrap=True, overflow=ft.TextOverflow.ELLIPSIS),
+                    ft.Container(ft.Column([ft.Text(f["name"], size=13, weight=ft.FontWeight.W_600, no_wrap=True, overflow=ft.TextOverflow.ELLIPSIS),
                                ft.Text(f"{f['size'] / 1e6:.1f} МБ" + (f" · слой {f['layer_h']:.2f}" if f.get("layer_h") else ""),
-                                       size=11, color=p["muted"])], spacing=0, expand=True),
+                                       size=11, color=p["muted"])], spacing=0, alignment=ft.MainAxisAlignment.CENTER), expand=True, height=42,
+                                 # только над именем: у кнопок справа свои подсказки
+                                 on_hover=lambda e, tip=FileHint(file_hint, slot, f["name"], f["size"]): over(e, tip)),
                     ft.IconButton(ft.Icons.DOWNLOAD, icon_color=p["text"] if d.can_download else T.alpha(T.GRAY, 0.35), disabled=not d.can_download,
                                   tooltip="Скопировать на компьютер" if d.can_download else
                                   "Этот принтер не отдаёт файлы по сети",
@@ -1022,6 +1042,9 @@ class PrintHubApp:
             self.page.update()
             try:
                 name = await d.upload(path)
+                pic = await asyncio.to_thread(previews.from_file, path)
+                if pic:
+                    previews.save(slot.entry.hostname, name, os.path.getsize(path), pic)
                 if d.kind == "anycubic":
                     slot.paints[name] = await asyncio.to_thread(read_paints, path)
                 say(f"Файл загружен: {name}")
@@ -1113,6 +1136,7 @@ class PrintHubApp:
         def top(icon, tip, on_click):
             return ft.IconButton(icon, icon_color=p["muted"], icon_size=24, tooltip=tip, on_click=on_click)
         fit_files()
+        content = ft.Stack([ft.GestureDetector(content, on_hover=move, hover_interval=25), file_hint.box], width=460)
         dlg = self._dialog(slot.entry.title, content, [])
         dlg.title.expand, dlg.title.no_wrap, dlg.title.overflow = True, True, ft.TextOverflow.ELLIPSIS
         # от частого к редкому; «Закрыть» всегда крайняя справа и отделена от «Убрать», чтобы не промахнуться

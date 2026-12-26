@@ -24,6 +24,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 
+from . import previews
 from .creality import PrinterState, _f
 
 log = logging.getLogger("printhub.anycubic")
@@ -566,6 +567,14 @@ class AnycubicPrinter:
         self.files = [{"name": r["filename"], "size": int(_f(r.get("size"))), "layer_h": 0}
                       for r in recs if isinstance(r, dict) and r.get("filename") and not r.get("is_dir")]
         return self.files
+
+    async def picture(self, name: str) -> bytes | None:
+        """Картинка модели: принтер хранит её рядом с файлом. None — у этого файла её нет."""
+        d = (await self._ask("file", "fileDetails", {"root": "local", "filename": name}, 10)).get("data") or {}
+        if d.get("filename") not in (None, name):
+            raise RuntimeError("принтер ответил про другой файл")
+        info = d.get("file_details") if isinstance(d.get("file_details"), dict) else {}
+        return previews.from_base64(info.get("png_image")) or previews.from_base64(info.get("thumbnail"))
 
     def _ams(self, slots) -> dict:
         """slots: [(пластик файла из read_paints, номер слота ACE с 1)]."""
