@@ -248,12 +248,12 @@ class CardBase:
         self.mac_chip, self.mac_val = self._net_chip("MAC")
 
     def details(self):
-        """Плашка поверх карточки: видна, пока курсор над ней. Нажатие на IP и MAC копирует."""
+        """Плашка поверх карточки: видна, пока курсор над ней. IP и MAC живут в окне принтера."""
         p = self.pal
         self.net_box = ft.Container(
             ft.Column([self.file_txt, self.sub_txt,
-                       ft.Row([nozzle_icon(p["muted"]), self.noz_txt, ft.Container(width=6), bed_icon(p["muted"]), self.bed_txt], spacing=5),
-                       self.ip_chip, self.mac_chip], spacing=4, tight=True),
+                       ft.Row([ft.Row([nozzle_icon(p["muted"]), self.noz_txt], spacing=5, tight=True),        # на узкой карточке стол уйдёт на вторую строку
+                               ft.Row([bed_icon(p["muted"]), self.bed_txt], spacing=5, tight=True)], spacing=11, run_spacing=2, wrap=True)], spacing=4, tight=True),
             left=10, bottom=10, padding=10, border_radius=max(6, p["radius"] - 6), visible=False, bgcolor=p["glass_solid"],
             border=ft.Border.all(1, p["edge"]))
         return self.net_box
@@ -330,8 +330,6 @@ class CardBase:
         if inside == self.hovered:
             return
         self.hovered = inside
-        if inside:
-            self.set_net_texts()
         self.show_details(inside)
         if not update:
             return
@@ -344,7 +342,7 @@ class CardBase:
         if not text or text in ("—", "узнаю…"):
             return
         self.on_copy(text, label)
-        icon.name, icon.color = ft.Icons.CHECK_ROUNDED, self.pal["ok"]     # галочка на секунду: скопировано
+        icon.icon, icon.color = ft.Icons.CHECK_ROUNDED, self.pal["ok"]     # галочка на секунду: скопировано
         try:
             icon.update()
         except Exception:
@@ -352,7 +350,7 @@ class CardBase:
 
         async def back():
             await asyncio.sleep(1.2)
-            icon.name, icon.color = ft.Icons.CONTENT_COPY_ROUNDED, self.pal["muted"]
+            icon.icon, icon.color = ft.Icons.CONTENT_COPY_ROUNDED, self.pal["muted"]
             try:
                 icon.update()
             except Exception:
@@ -361,6 +359,14 @@ class CardBase:
             self._back_task = asyncio.get_running_loop().create_task(back())
         except RuntimeError:
             pass
+
+    def net_block(self):
+        """Адреса для окна принтера: каждый раз новые плашки, свежий MAC попадает в них сам (find_mac)."""
+        ip, self.ip_val = self._net_chip("IP")
+        mac, self.mac_val = self._net_chip("MAC")
+        ip.expand = mac.expand = True
+        self.set_net_texts()
+        return ft.Row([ip, mac], spacing=8, visible=False)
 
     def set_net_texts(self):
         self.ip_val.value = self.entry.ip or "—"

@@ -744,12 +744,12 @@ class PrintHubApp:
             log.info("MAC принтера %s: %s", slot.entry.title, mac)
             if self.panel and self.panel.slot is slot:
                 self.refresh_grid()
-            elif slot.card and getattr(slot.card, "net_box", None) and slot.card.net_box.visible:
-                slot.card.set_net_texts()
-                try:
-                    slot.card.net_box.update()
-                except Exception:
-                    pass
+        if slot.card:
+            slot.card.set_net_texts()
+            try:
+                slot.card.mac_val.update()
+            except Exception:                              # окно принтера сейчас закрыто
+                pass
 
     def copy_text(self, text: str, what: str):
         async def go():
@@ -1075,8 +1075,16 @@ class PrintHubApp:
             ft.Text(f"{a['slot']}: " + ("пусто" if a["empty"] else a["type"]), size=12,
                     weight=ft.FontWeight.W_700 if a["loaded"] else None)], spacing=6, tight=True),
             padding=ft.Padding(10, 6, 10, 6), border_radius=4, bgcolor=p["pill"]) for a in st.ace], wrap=True, spacing=6, visible=bool(st.ace))
+        net = card.net_block()
+
+        def toggle_net(_):
+            net.visible = not net.visible
+            net_btn.icon = ft.Icons.ERROR_ROUNDED if net.visible else ft.Icons.ERROR_OUTLINE_ROUNDED
+            net_btn.tooltip = "Скрыть адреса" if net.visible else "Адреса в сети: IP и MAC"
+            self.page.update()
+        net_btn = ft.IconButton(ft.Icons.ERROR_OUTLINE_ROUNDED, icon_color=p["muted"], icon_size=24, tooltip="Адреса в сети: IP и MAC", on_click=toggle_net)
         content = ft.Column([
-            head, ft.Row(controls, wrap=True, spacing=8), ace,
+            net, head, ft.Row(controls, wrap=True, spacing=8), ace,
             ft.Divider(),
             ft.Row([ft.Text("Файлы на принтере", weight=ft.FontWeight.W_600), busy, ft.Container(expand=True),
                     button(p, words, ft.Icons.REFRESH, "Обновить", lambda _: self.page.run_task(load_files), "plain", "Обновить список файлов", 40)]),
@@ -1084,12 +1092,15 @@ class PrintHubApp:
             ft.FilledButton("Загрузить файл и напечатать", icon=ft.Icons.UPLOAD_FILE, on_click=upload),
             info,
         ], tight=True, spacing=10, width=460, scroll=ft.ScrollMode.AUTO)
-        self.page.show_dialog(self._dialog(slot.entry.title, content, [
+        dlg = self._dialog(slot.entry.title, content, [
             button(p, words, ft.Icons.EXTENSION_OUTLINED, "Модули", lambda _: self.open_modules(slot), "plain", "Камера, лампа и другие модули", 40),
             button(p, words, ft.Icons.DELETE_OUTLINE, "Убрать", lambda _: confirm(
                 "Убрать принтер?", "Принтер исчезнет из PrintHub (сам принтер не изменится). Вернуть можно через «Добавить принтер».",
                 lambda: self.remove_slot(slot)), "plain", "Убрать принтер из списка", 40),
-            ft.TextButton("Закрыть", on_click=lambda _: self.close())]))
+            ft.TextButton("Закрыть", on_click=lambda _: self.close())])
+        dlg.title.expand, dlg.title.no_wrap, dlg.title.overflow = True, True, ft.TextOverflow.ELLIPSIS
+        dlg.title = ft.Row([dlg.title, net_btn], width=460)
+        self.page.show_dialog(dlg)
         if st.online:
             self.page.run_task(load_files)
 
