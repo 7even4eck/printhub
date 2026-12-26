@@ -253,10 +253,10 @@ class PrintHubApp:
         tools.wrap = self.narrow
         self.refresh_grid()
 
-    def _mascot(self, width, back, mood="work"):
+    def _mascot(self, width, back, mood="work", lounge=False):
         """Выбранный маскот или None. Незнакомое имя (настройки от другой версии) — тоже без маскота."""
         st = self.cfg.settings
-        return Mascot(st.mascot, self.pal, back, width, mood, st.animations) if st.mascot in MASCOTS or self.door.here else None
+        return Mascot(st.mascot, self.pal, back, width, mood, st.animations, lounge=lounge) if st.mascot in MASCOTS or self.door.here else None
 
     def _pet_mood(self):
         """Настроение маскота вверху: по всем принтерам сразу."""

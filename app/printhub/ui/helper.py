@@ -14,9 +14,9 @@ QUIET = 28                 # столько секунд тишины, и ска
 
 
 class Helper:
-    def __init__(self, app, width, back):
+    def __init__(self, app, width, back, lounge=False):
         self.app, self.page, p = app, app.page, app.pal
-        self.pet = app._mascot(width, back, "work")
+        self.pet = app._mascot(width, back, "work", lounge)
         self.words = ember_words.TALK if app.door.here else TALK[self.pet.who]
         self.turn, self.spoke, self.over_at, self.last = 0, time.time(), 0.0, ""
         # вся фраза стоит на месте сразу, непроизнесённая часть прозрачная: строки не прыгают
@@ -25,7 +25,15 @@ class Helper:
         self.bubble = ft.Container(self.text, padding=ft.Padding(12, 9, 12, 9), bgcolor=p["pill"], width=width, visible=False,
                                    border_radius=ft.BorderRadius(top_left=12, top_right=12, bottom_left=2, bottom_right=12))
         self.face = ft.Container(self.pet.root, on_hover=self._over)
-        self.root = ft.Column([self.bubble, self.face], spacing=8, tight=True)
+        if self.pet.lounge:                                    # полулежит на фоне: реплика над головой, поверх волос
+            self.bubble.width = width * 0.82
+            self.bubble.left, self.bubble.bottom = 0, self.pet.high * 0.9
+            self.face.left, self.face.bottom = 0, 0
+            self.root = ft.Stack([self.face, self.bubble], width=width, expand=True)
+            self.eyes = width * 0.21, self.pet.high - width * 0.34
+        else:
+            self.root = ft.Column([self.bubble, self.face], spacing=8, tight=True)
+            self.eyes = 92, 95
 
     def start(self, section):
         now = datetime.now().hour
@@ -71,7 +79,8 @@ class Helper:
 
     # ---------- взгляд и прикосновения ----------
     def look(self, x, y):
-        """Мышка относительно глаз, в точках."""
+        """Мышка от левого нижнего угла помощника, в точках."""
+        x, y = x - self.eyes[0], y + self.eyes[1]
         self.pet.gaze = (max(-1.0, min(1.0, x / 340)), max(-1.0, min(1.0, y / 240)))
 
     def _over(self, e):

@@ -35,9 +35,11 @@ class AboutView:
     def open(self):
         p, (w, h) = self.p, self.app.win
         self.narrow = w < 820
-        self.width = min(900, w - 90)
         height = max(300, min(660, h - 170))
-        self.nav = ft.Row(wrap=True, spacing=4, run_spacing=4) if self.narrow else ft.Column(spacing=4, width=210)
+        lounge = self.app.door.here and w >= 960 and height >= 520            # есть где раскинуться
+        self.width = min(980 if lounge else 900, w - 90)
+        side = 290 if lounge else 210
+        self.nav = ft.Row(wrap=True, spacing=4, run_spacing=4) if self.narrow else ft.Column(spacing=4, width=side)
         self.body = ft.Column(spacing=14, scroll=ft.ScrollMode.AUTO, expand=True)
         inside = ft.Container(self.body, expand=True, padding=ft.Padding(0, 0, 10, 0))
         content = ft.Column([self.nav, ft.Divider(height=1), inside], width=self.width, height=height, spacing=12) if self.narrow else \
@@ -49,12 +51,16 @@ class AboutView:
         self.helper = None
         self.app.guest = None
         if not self.narrow and height >= 460 and self.app._mascot(10, p["pill"]):
-            self.helper = Helper(self.app, 200, p["glass_solid"])
+            self.helper = Helper(self.app, min(side, (height - 305) / 0.92) if lounge else 200, p["glass_solid"], lounge)
             self.app.guest = self.helper.pet
             self.helper.face.on_click, self.helper.face.on_long_press = self.poke, self.secret
-            self.nav.height = height
-            content.controls[0] = self.nav
-            dlg.content = ft.GestureDetector(content, hover_interval=60, on_hover=lambda e: self.helper.look(e.local_position.x - 92, e.local_position.y - (height - 95)))
+            self.lounge = lounge
+            if lounge:                                          # лежит позади разделов, во всю левую часть
+                self.helper.bubble.bottom = min(self.helper.pet.high * 0.985, height - 305)      # выше причёски, но не на разделах
+                content.controls[0] = ft.Stack([ft.Container(self.helper.root, width=side, height=height), self.nav], width=side, height=height)
+            else:
+                self.nav.height = height
+            dlg.content = ft.GestureDetector(content, hover_interval=60, on_hover=lambda e: self.helper.look(e.local_position.x, e.local_position.y - height))
         self.taps = 0
         self.fill()
         self.page.show_dialog(dlg)
@@ -97,7 +103,7 @@ class AboutView:
                     ft.Text(name, size=14, color="#FFFFFF" if k == self.now else p["text"], font_family=p["font_b"] if k == self.now else p["font"], no_wrap=True)], spacing=10, tight=self.narrow),
             padding=ft.Padding(12, 10, 12, 10), border_radius=min(10, p["radius"]), bgcolor=T.GREEN if k == self.now else None, ink=True, on_click=lambda e, k=k: self.go(k))
             for k, (name, icon) in SECTIONS.items()]
-        if self.helper:
+        if self.helper and not self.lounge:
             self.nav.controls += [ft.Container(expand=True), self.helper.root]
         self.body.controls = getattr(self, self.now)()
 
