@@ -1,4 +1,4 @@
-"""Окно «Модель из G-code»: файл → модель → сохранить. Помощник ведёт по шагам и подсказывает."""
+"""Окно «Размотка», модель из G-code: файл → модель → сохранить. Помощник ведёт по шагам и подсказывает."""
 import asyncio
 import json
 import logging
@@ -15,7 +15,7 @@ from pathlib import Path
 import flet as ft
 import flet.canvas as cv
 
-from .. import archive, previews
+from .. import archive, previews, restore
 from ..looks import mix
 from ..paths import real
 from . import theme as T
@@ -51,9 +51,8 @@ class RestoreView:
             side = ft.Column([self.steps, ft.Container(expand=True), self.helper.root], width=210, height=self.height)
             content = ft.Row([side, ft.Container(width=1, bgcolor=p["edge"], height=self.height), inside], width=self.width, height=self.height, spacing=20,
                              vertical_alignment=ft.CrossAxisAlignment.START)
-        dlg = self.app._dialog("Модель из G-code", content, [])
-        dlg.title.expand = True
-        dlg.title = ft.Row([dlg.title, ft.IconButton(ft.Icons.CLOSE_ROUNDED, icon_color=p["muted"], tooltip="Закрыть", on_click=lambda e: self.app.close())], width=self.width)
+        dlg = self.app._dialog(restore.NAME, content, [])
+        dlg.title = ft.Row([dlg.title, ft.Container(self.t(f"{restore.VERSION} · модель из G-code", 14), expand=True, padding=ft.Padding(0, 6, 0, 0)), ft.IconButton(ft.Icons.CLOSE_ROUNDED, icon_color=p["muted"], tooltip="Закрыть", on_click=lambda e: self.app.close())], width=self.width)
         if self.helper:
             dlg.content = ft.GestureDetector(content, hover_interval=60, on_hover=lambda e: self.helper.look(e.local_position.x - 92, e.local_position.y - (self.height - 95)))
         dlg.on_dismiss = lambda e: self.shut()
@@ -276,11 +275,11 @@ class RestoreView:
         if job != self.job:
             return
         if last.get("done"):
-            log.info("Модель из G-code: %s", {k: v for k, v in last.items() if k not in ("pic", "box")})
+            log.info("Размотка %s: %s", restore.VERSION, {k: v for k, v in last.items() if k not in ("pic", "box")})
             self.result(last)
         else:
             if last.get("trace"):
-                log.warning("Модель из G-code: %s", last["trace"])
+                log.warning("Размотка %s: %s", restore.VERSION, last["trace"])
             self.fail(last.get("error") or "Не хватило памяти или файл повреждён.")
         self.update()
 

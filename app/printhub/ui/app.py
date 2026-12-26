@@ -184,7 +184,7 @@ class PrintHubApp:
             return ft.IconButton(icon, tooltip=tip, icon_color=p["on_ground"], width=44, height=44, on_click=on_click,
                                  style=ft.ButtonStyle(shape=shape))
         # помощника не видно (выключен или окно узкое) — его работу берёт на себя значок
-        model = self.model_btn = tool(ft.Icons.VIEW_IN_AR_OUTLINED, "Модель из G-code", lambda e: self.open_restore())
+        model = self.model_btn = tool(ft.Icons.VIEW_IN_AR_OUTLINED, "Размотка: модель из G-code", lambda e: self.open_restore())
         header = ft.Row([
             self.door.wrap(logo(p, p["ground"], 50)), self.head_box,
             ft.Row([ft.OutlinedButton("Порядок", icon=ft.Icons.SORT_ROUNDED, height=44, on_click=lambda e: self.open_sort(),
@@ -264,7 +264,7 @@ class PrintHubApp:
         return Mascot(st.mascot, self.pal, back, width, mood, st.animations, lounge=lounge) if st.mascot in MASCOTS or self.door.here else None
 
     def _press(self, pet):
-        """Маскот на главном экране: нажали — открывается «Модель из G-code»."""
+        """Маскот на главном экране: нажали — открывается «Размотка»."""
         pet.box = ft.GestureDetector(pet.root, mouse_cursor=ft.MouseCursor.CLICK, on_tap=lambda e: self.open_restore())
         return pet.box
 
@@ -274,7 +274,7 @@ class PrintHubApp:
         if self.pet:
             self.pet.mood = mood_of(s.view for s in self.slots)
             self.pet.box.visible = self.pet.root.visible = bool(self.slots) and self.win[0] >= 760      # в узком окне место нужнее словам, на пустом экране есть большой
-            self.pet.root.tooltip = f"{self.pet.name}: {ember_words.idle(self.pet.mood) if self.door.here else MOODS[self.pet.mood]}\nНажмите: верну модель из G-code"
+            self.pet.root.tooltip = f"{self.pet.name}: {ember_words.idle(self.pet.mood) if self.door.here else MOODS[self.pet.mood]}\nНажмите: «Размотка», верну модель из G-code"
             self.pet.tick(time.time())
 
     def _items(self):

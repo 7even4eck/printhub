@@ -4,7 +4,7 @@ import struct
 import zipfile
 from datetime import datetime
 
-from .. import VERSION
+from . import MADE_BY
 
 
 def step(solid, path, name):
@@ -14,7 +14,7 @@ def step(solid, path, name):
     n, title = 0, text(name)
     with open(path, "w", encoding="ascii", newline="\n") as f:
         f.write("ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('Restored from G-code'),'2;1');\n"
-                f"FILE_NAME('{title}','{datetime.now():%Y-%m-%dT%H:%M:%S}',(''),(''),'PrintHub {VERSION}','PrintHub','');\n"
+                f"FILE_NAME('{title}','{datetime.now():%Y-%m-%dT%H:%M:%S}',(''),(''),'{MADE_BY}','PrintHub','');\n"
                 "FILE_SCHEMA(('AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }'));\nENDSEC;\nDATA;\n")
 
         def add(s):
@@ -117,7 +117,7 @@ def step(solid, path, name):
 def stl(mesh, path):
     verts, tris = mesh
     with open(path, "wb") as f:
-        f.write(f"PrintHub {VERSION}, restored from G-code".encode().ljust(80, b" "))
+        f.write(f"{MADE_BY}, restored from G-code".encode().ljust(80, b" "))
         f.write(struct.pack("<I", len(tris)))
         for t in tris:
             a, b, c = (verts[i] for i in t)
@@ -131,7 +131,7 @@ def threemf(mesh, path, name):
     verts, tris = mesh
     safe = name.replace("&", "&amp;").replace("<", "&lt;").replace('"', "&quot;")
     model = ('<?xml version="1.0" encoding="UTF-8"?>\n<model unit="millimeter" xml:lang="ru" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">\n'
-             f'<metadata name="Title">{safe}</metadata><metadata name="Application">PrintHub {VERSION}</metadata>\n<resources><object id="1" name="{safe}" type="model"><mesh><vertices>\n'
+             f'<metadata name="Title">{safe}</metadata><metadata name="Application">{MADE_BY}</metadata>\n<resources><object id="1" name="{safe}" type="model"><mesh><vertices>\n'
              + "\n".join(f'<vertex x="{x:.4f}" y="{y:.4f}" z="{z:.4f}"/>' for x, y, z in verts) + "\n</vertices><triangles>\n"
              + "\n".join(f'<triangle v1="{a}" v2="{b}" v3="{c}"/>' for a, b, c in tris) + '\n</triangles></mesh></object></resources>\n<build><item objectid="1"/></build>\n</model>\n')
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:

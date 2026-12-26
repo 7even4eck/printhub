@@ -2,7 +2,7 @@
 
 hello — здоровается, night — здоровается ночью, main…help — открыли раздел, idle — долго тихо, over — навели мышку,
 happy, oops, sleep, work — ответ на нажатие вместе с этим настроением.
-conv… — окно «Модель из G-code»: conv выбор файла, conv_none файлов нет, conv_work работаю, conv_done готово,
+conv… — окно «Размотка»: conv выбор файла, conv_none файлов нет, conv_work работаю, conv_done готово,
 conv_heavy готово, но лучше STL, conv_fail не вышло, conv_save сохранили.
 """
 SLOYONIK = {
