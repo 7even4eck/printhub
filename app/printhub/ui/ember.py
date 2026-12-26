@@ -15,6 +15,12 @@ SKIN, SKIN2, SHADE, LINE = "#FFD6BA", "#F0B497", "#C98066", "#8E4A3C"
 JACKET, LASH = "#1B191F", "#22100F"
 
 
+TALL = 900                                   # высота поля, когда она в полный рост (ширина та же, 400)
+# что можно надеть и снять: ключ → (название, надето ли сначала)
+THINGS = {"crown": ("Корона", True), "mask": ("Маска", False), "choker": ("Ошейник с шипами", True), "gloves": ("Перчатки", True), "whip": ("Плеть", True), "cape": ("Плащ", False)}
+WEAR = {k: on for k, (_, on) in THINGS.items()}      # что на ней сейчас; меняет ember_door
+
+
 def _deep(color, limit):
     """Темнее, пока не станет тёмной кожей куртки."""
     for i in range(12):
@@ -74,6 +80,17 @@ class Brush:
     def dot(self, x, y, r, color, glow=0.0):
         self.pen.shapes.append(cv.Circle(*self.at(x, y), r * self.s * self.pen.k, paint=self.paint(color, glow=glow)))
 
+    def limb(self, pts, widths, color):
+        """Рука или нога: ось и толщина в каждой точке."""
+        left, right = [], []
+        for i, (x, y) in enumerate(pts):
+            a, b = pts[max(0, i - 1)], pts[min(len(pts) - 1, i + 1)]
+            dx, dy = b[0] - a[0], b[1] - a[1]
+            d = math.hypot(dx, dy) or 1
+            left.append((x - dy / d * widths[i] / 2, y + dx / d * widths[i] / 2))
+            right.append((x + dy / d * widths[i] / 2, y - dx / d * widths[i] / 2))
+        self.shape(left + right[::-1], color)
+
     def lock(self, pts, wide, colors, t, amp, phase, w0=0.35):
         """Прядь-язык пламени: от корня к острому кончику, извивается тем сильнее, чем ближе к кончику."""
         # мельче шаг вдоль оси, чтобы волна была гладкой
@@ -106,7 +123,7 @@ def _nozzle(b, x, y, k, metal, hot, up=False):
     b.poly([(x + a * k, y + c * k * d) for a, c in ((-10, 14), (10, 14), (3.5, 28), (-3.5, 28))], hot or dark)
 
 
-def _eye(b, side, mood, t, wink, look):
+def _eye(b, side, mood, t, wink, look, mask=False):
     m = -1 if side == "r" else 1
 
     def f(P):
@@ -114,13 +131,18 @@ def _eye(b, side, mood, t, wink, look):
     blink = mood == "sleep" or wink or (t % 4.6) > 4.42
     if blink:
         dy = 5 if mood == "sleep" else 0
-        b.line(f([(-18, 12 + dy), (-44, 22 + dy), (-72, 8 + dy)]), 6, LASH)
-        b.line(f([(-64, 14 + dy), (-80, 6 + dy)]), 4.5, LASH)
+        ink = "#E9C9B4" if mask else LASH                                          # на чёрной маске тёмных ресниц не видно
+        if mask:
+            b.shape(f([(-16, 12), (-30, 0), (-48, -6), (-64, -3), (-76, 5), (-62, 18), (-44, 23), (-28, 21)]), SKIN2)
+            ink = LASH
+        b.line(f([(-18, 12 + dy), (-44, 22 + dy), (-72, 8 + dy)]), 6, ink)
+        b.line(f([(-64, 14 + dy), (-80, 6 + dy)]), 4.5, ink)
         return
     calm = {"oops": 3.5, "happy": 0, "work": 1.5}.get(mood, 0)                    # прищур
     up = [(-17, 16), (-28, 3 + calm), (-46, -5 + calm), (-62, -3 + calm), (-74, 3)]
     low = [(-62, 17), (-44, 22), (-28, 20)]
-    b.shape(f([(-16, 8), (-30, -8), (-50, -18), (-70, -14), (-86, -10), (-74, 3), (-46, -3)]), "#66C8456A")
+    if not mask:
+        b.shape(f([(-16, 8), (-30, -8), (-50, -18), (-70, -14), (-86, -10), (-74, 3), (-46, -3)]), "#66C8456A")
     b.shape(f(up + low), "#FFFFFF")
 
     def between(x, y):                                                           # радужка не выходит за веки
@@ -155,17 +177,32 @@ def _spool(b, x, y, metal):
     b.line([(x - 36, y + 34), (x - 4, y + 30), (x + 26, y + 20)], 2.4, metal)
 
 
-def _hand(b, x, y, leather, shine):
-    """Кулак в перчатке."""
-    b.shape([(x - 24, y + 26), (x - 27, y), (x - 20, y - 20), (x + 4, y - 25), (x + 24, y - 16), (x + 27, y + 6), (x + 20, y + 28)], mix(leather, "#FFFFFF", 0.1))
+def _hand(b, x, y, base, shine, bare):
+    """Кулак: в перчатке или без."""
+    skin, fold = (SKIN2, LINE) if bare else (mix(base, "#FFFFFF", 0.1), mix(base, "#000000", 0.6))
+    b.shape([(x - 24, y + 26), (x - 27, y), (x - 20, y - 20), (x + 4, y - 25), (x + 24, y - 16), (x + 27, y + 6), (x + 20, y + 28)], skin)
     for i in range(3):
         yy = y - 10 + i * 12
-        b.line([(x - 25, yy), (x - 2, yy - 3), (x + 14, yy + 1)], 2.4, mix(leather, "#000000", 0.5))
-    b.line([(x - 20, y - 20), (x + 4, y - 25), (x + 24, y - 16)], 2.6, shine)
-    b.shape([(x + 10, y - 20), (x + 27, y - 8), (x + 22, y + 8), (x + 2, y - 2)], mix(leather, "#FFFFFF", 0.16))
+        b.line([(x - 25, yy), (x - 2, yy - 3), (x + 14, yy + 1)], 2.4, fold)
+    if not bare:
+        b.line([(x - 20, y - 20), (x + 4, y - 25), (x + 24, y - 16)], 3, shine)
+    b.shape([(x + 10, y - 20), (x + 27, y - 8), (x + 22, y + 8), (x + 2, y - 2)], SKIN if bare else mix(base, "#FFFFFF", 0.18))
 
 
-def draw(pen, mood, f):
+def _emblem(b, x, y, k, metal, hot, glow):
+    """Наш логотип на ошейнике: рёбра, зелёный хотенд и раскалённое сопло."""
+    if glow:
+        b.dot(x, y + 30 * k, 34 * k, "#80FF6A1E", glow=14 * k)
+    for i in range(3):
+        b.line([(x - 13 * k, y - (24 - i * 7) * k), (x + 13 * k, y - (24 - i * 7) * k)], 4 * k, metal)
+    b.poly([(x - 27 * k, y - 4 * k), (x + 27 * k, y - 4 * k), (x + 27 * k, y + 20 * k), (x - 27 * k, y + 20 * k)], "#16A34A")
+    b.line([(x - 11 * k, y + 2 * k), (x - 11 * k, y + 14 * k)], 3.4 * k, "#FFFFFF")
+    b.line([(x - 11 * k, y + 8 * k), (x, y + 8 * k)], 3.4 * k, "#FFFFFF")
+    b.line([(x, y + 2 * k), (x, y + 14 * k)], 3.4 * k, "#FFFFFF")
+    b.poly([(x + 7 * k, y + 20 * k), (x + 13 * k, y + 20 * k), (x + 9 * k, y + 36 * k), (x - 9 * k, y + 36 * k), (x - 13 * k, y + 20 * k)], hot)
+
+
+def draw(pen, mood, f, full=False):
     p, t, small = pen.p, f / FPS, pen.small
     sleep, angry, happy = mood == "sleep", mood == "oops", mood == "happy"
     power = {"sleep": 0.35, "oops": 1.7, "happy": 1.2}.get(mood, 1.0)             # сила пламени: размах волн и искры
@@ -173,12 +210,13 @@ def draw(pen, mood, f):
     fire = FIRE + (tip,)
     dim = tuple(mix(c, "#5A1010", 0.35) for c in fire) if sleep else fire
     metal = p["head"] if luminance(p["head"]) > 0.12 else mix(p["head"], "#FFFFFF", 0.45)
-    leather, suit = _deep(p["card"], 0.007), mix(pen.body, "#000000", 0.5)
-    shine, gloss = mix(leather, "#FFFFFF", 0.5), mix(leather, "#FFFFFF", 0.17)
+    has = WEAR
+    latex, leather = "#0B0B0F", "#141318"
+    lit, rim = "#C9CCD6", mix(tip, "#FFFFFF", 0.25)                               # блик и отсвет цвета пластика
     wine = "#7C1230"
     hot = "#8A918D" if sleep else ("#FFF3C4" if angry else ("#FF7A3D" if int(t * 2) % 2 else "#FF9450"))
     breath = 1.5 * math.sin(t * 1.6)
-    b = Brush(pen, 176, 184, 0.45)
+    b = Brush(pen, 190, 142, 0.345) if full else Brush(pen, 176, 184, 0.45)
     tilt = -0.06 + 0.012 * math.sin(t * 0.9)
     y = 176 + breath
 
@@ -210,72 +248,92 @@ def draw(pen, mood, f):
                    "#33FFE7A0" if sleep else "#80FFE27A")
     b.turn = 0.0
 
-    # плащ и стоячий воротник
-    for P in two([(60, y + 20), (150, y + 34), (214, y + 84), (262, y + 190), (300, 460), (90, 460)]):
-        b.shape(P, ((0, y), (0, 440), (mix(wine, "#000000", 0.25), mix(wine, "#000000", 0.72))))
-        b.line(P[1:5], 3.4, metal)
-    for P in two([(36, y + 34), (52, y - 44), (92, y - 116), (150, y - 170), (152, y - 92), (138, y - 12), (112, y + 42)]):
-        b.shape(P, ((0, y - 170), (0, y + 40), (mix(wine, "#FF5A3A", 0.25), wine, mix(wine, "#000000", 0.5))))
-        b.line(P[1:4], 2, mix(wine, "#000000", 0.45))
-        b.line(P[3:7], 4.6, metal)
+    def wet(x0, x1, y0=0.0, y1=0.0):
+        """Блеск латекса: узкая яркая полоса на чёрном."""
+        return (x0, y0), (x1, y1), (latex, "#17171E", "#5A5D6B", "#1B1B22", latex, latex, "#15151B", "#34353F", latex)
 
-    # шея, закрытый костюм
-    b.shape([(-37, 60), (-34, 130), (-46, 200), (46, 200), (34, 130), (37, 60)], SHADE)
-    b.shape([(-31, 104), (31, 104), (34, 148), (0, 168), (-34, 142)], "#A86450")
-    side = ((-120, 0), (120, 0), (mix(suit, "#FFFFFF", 0.2), suit, mix(suit, "#000000", 0.45)))
-    b.shape([(-34, y - 26), (0, y - 20), (34, y - 26), (46, y + 2), (110, y + 30), (128, y + 90), (112, y + 150), (92, y + 210), (-92, y + 210), (-112, y + 150), (-128, y + 90), (-110, y + 30), (-46, y + 2)], side)
-    # корсаж поверх костюма: застёгнут, со шнуровкой из раскалённой нити
-    b.shape([(-114, y + 76), (-62, y + 72), (-24, y + 92), (0, y + 112), (24, y + 92), (62, y + 72), (114, y + 76), (108, y + 140), (80, y + 210), (90, y + 290), (-90, y + 290), (-80, y + 210), (-108, y + 140)],
-            ((-114, 0), (114, 0), (mix(leather, "#FFFFFF", 0.14), leather, mix(leather, "#FFFFFF", 0.05), leather)))
-    b.line([(-114, y + 76), (-62, y + 72), (-24, y + 92), (0, y + 112), (24, y + 92), (62, y + 72), (114, y + 76)], 4, metal)
-    for P in two([(66, y + 76), (66, y + 140), (48, y + 210), (54, y + 290)]):
-        b.line(P, 2.4, shine)
-    for P in two([(96, y + 92), (94, y + 142), (72, y + 204)]):
-        b.line(P, 5, gloss)
-    if not small:
-        for i in range(6):
-            a, c, r = y + 128 + i * 24, y + 152 + i * 24, 17
-            b.line([(-r, a), (r, c)], 3, "#FF8A3D" if not sleep else "#8A3A1A")
-            b.line([(r, a), (-r, c)], 3, "#FFC23D" if not sleep else "#8A3A1A")
-            b.dot(-r, a, 3.6, metal)
-            b.dot(r, a, 3.6, metal)
+    # плащ
+    low = 1560 if full else 460
+    if has["cape"]:
+        for P in two([(60, y + 20), (150, y + 34), (214, y + 84), (262, y + 190), (300 + (90 if full else 0), low), (90, low)]):
+            b.shape(P, ((0, y), (0, low), (mix(wine, "#000000", 0.25), mix(wine, "#000000", 0.75))))
+            b.line(P[1:5], 3.4, metal)
+        for P in two([(36, y + 34), (52, y - 44), (92, y - 116), (150, y - 170), (152, y - 92), (138, y - 12), (112, y + 42)]):
+            b.shape(P, ((0, y - 170), (0, y + 40), (mix(wine, "#FF5A3A", 0.25), wine, mix(wine, "#000000", 0.5))))
+            b.line(P[3:7], 4.6, metal)
 
-    # ошейник-чокер и сопло
-    b.shape([(-39, y - 42), (0, y - 30), (39, y - 42), (42, y - 20), (0, y - 7), (-42, y - 20)], ((-40, 0), (40, 0), (gloss, leather)))
-    b.line([(-39, y - 42), (0, y - 30), (39, y - 42)], 2.4, metal)
-    _nozzle(b, 2 * math.sin(t * 1.3), y + 8, 0.95, metal, hot)
+    # дальняя рука: на поясе
+    bare = not has["gloves"]
+    elbow = (292, y + 330)
+    b.limb([(158, y + 62), (214, y + 170), elbow], (82, 70, 56), wet(140, 270))
+    b.limb([elbow, (232, y + 430), (150, y + 492)], (56, 46, 34), wet(160, 290))
+    if full:
+        b.shape([(166, y + 470), (150, y + 464), (118, y + 486), (104, y + 512), (116, y + 524), (150, y + 520), (172, y + 500)], SKIN2 if bare else "#24242C")
+    b.line([(196, y + 100), (240, y + 190), (300, y + 300)], 5, lit)
+    b.line([(178, y + 60), (232, y + 140), (308, y + 296)], 2.6, rim)
+    if not bare:
+        b.line([(196, y + 236), (228, y + 214), (262, y + 196)], 3, "#6C6F7C")
 
-    # руки в длинных перчатках
-    b.shape([(112, y + 44), (164, y + 60), (196, y + 130), (206, y + 220), (200, 460), (146, 460), (150, y + 220), (136, y + 130)], ((130, 0), (206, 0), (gloss, leather)))
-    b.line([(188, y + 104), (204, y + 200), (200, 460)], 3.4, shine)
-    b.shape([(-112, y + 44), (-160, y + 56), (-206, y + 126), (-250, y + 200), (-252, y + 236), (-216, y + 240), (-176, y + 190), (-138, y + 120)], ((-250, 0), (-130, 0), (leather, gloss)))
+    # ноги и длинные каблуки
+    if full:
+        for m, axis in ((1, [(72, 790), (98, 1010), (112, 1290), (140, 1480), (136, 1770)]), (-1, [(-72, 790), (-88, 1010), (-76, 1290), (-92, 1480), (-78, 1770)])):
+            b.limb(axis, (156, 140, 84, 94, 42), wet(axis[1][0] - 76, axis[1][0] + 76))
+            shift = -22
+            b.line([(x_ + shift, y_) for x_, y_ in axis[1:]], 7, "#8C909E")
+            b.line([(axis[1][0] + shift, 940), (axis[1][0] + shift + 2, 1090)], 8, lit)
+            b.line([(axis[3][0] + shift + 2, 1430), (axis[3][0] + shift, 1560)], 7, lit)
+            b.line([(x_ + d_, y_) for (x_, y_), d_ in zip(axis[1:], (64, 40, 43, 20))], 3, rim)
+            fx = axis[-1][0]
+            def foot(P, m=m, fx=fx):
+                return [(fx + m * x_, y_) for x_, y_ in P]
+            b.poly(foot([(-25, 1800), (-2, 1850), (-19, 1950), (-26, 1950)]), latex)                       # каблук
+            b.line(foot([(-25, 1804), (-24, 1870), (-25, 1948)]), 3, lit)
+            b.shape(foot([(-22, 1752), (22, 1752), (26, 1810), (48, 1868), (84, 1920), (104, 1946), (70, 1950), (40, 1934), (16, 1884), (-8, 1846), (-27, 1826)]), wet(fx - 30, fx + 80))
+            b.line(foot([(12, 1772), (18, 1822), (44, 1880), (78, 1926)]), 5, lit)
+            b.line(foot([(72, 1950), (40, 1935), (16, 1886), (-6, 1850)]), 3, rim)
+
+    # шея и гладкий костюм до самого горла
+    b.shape([(-37, 60), (-34, 130), (-40, 180), (40, 180), (34, 130), (37, 60)], SHADE)
+    b.shape([(-31, 104), (31, 104), (34, 142), (0, 158), (-34, 138)], "#A86450")
+    half = [(38, y - 18), (52, y + 8), (118, y + 30), (166, y + 50), (172, y + 90), (140, y + 150), (134, y + 214), (106, y + 292), (80, y + 384), (82, y + 430), (124, y + 530), (147, y + 624), (143, y + 690), (84, y + 742), (30, y + 762)]
+    b.shape([(0, y - 10), *half, (0, y + 766), *[(-x_, y_) for x_, y_ in half[::-1]]], wet(-150, 150))
+    if full:                                                                      # один цельный костюм: шва на бёдрах нет
+        b.shape([(-138, 730), (0, 716), (138, 730), (142, 800), (146, 880), (140, 980), (40, 980), (14, 905), (-14, 905), (-40, 980), (-140, 980), (-146, 880), (-142, 800)],
+                ((0, 725), (0, 985), ("#000B0B0F", "#F20B0B0F", latex, "#F20B0B0F", "#000B0B0F")))
+    b.line([(-104, y + 62), (-112, y + 130), (-98, y + 200)], 9, lit)
+    b.line([(-84, y + 290), (-68, y + 390), (-92, y + 500), (-110, y + 600)], 7, "#8C909E")
+    b.line([(56, y + 60), (72, y + 120)], 5, "#6C6F7C")
+    b.line([(q[0] - 3, q[1]) for q in half[5:12]], 3, rim)
+    b.line([(-34, y - 6), (0, y + 2), (34, y - 6)], 3, "#8C909E")
+
+    # ошейник с шипами и раскалённый логотип
+    if has["choker"]:
+        b.shape([(-40, y - 46), (0, y - 33), (40, y - 46), (44, y - 18), (0, y - 3), (-44, y - 18)], ((-42, 0), (42, 0), ("#3A3A44", latex, latex, "#24242C")))
+        for x_, dy, ang in ((-36, 6, -0.7), (-22, 1, -0.35), (22, 1, 0.35), (36, 6, 0.7)):
+            cx, cy = x_, y - 24 - dy
+            b.poly([(cx - 6, cy - 2), (cx + 6, cy - 2), (cx + 26 * math.sin(ang), cy + 24 * math.cos(ang))], ((cx - 6, cy), (cx + 6, cy), ("#FFFFFF", metal, mix(metal, "#000000", 0.5))))
+        _emblem(b, 1.5 * math.sin(t * 1.3), y + 6, 0.95, metal, hot, not small and not sleep)
+
+    # рука с плетью
     hx, hy = -246, y + 66
-    b.shape([(-256, y + 238), (-272, y + 200), (-268, y + 130), (hx - 20, hy + 20), (hx + 20, hy + 20), (-220, y + 136), (-210, y + 200), (-222, y + 240)], ((-272, 0), (-212, 0), (gloss, leather)))
-    b.line([(-262, y + 226), (-273, y + 196), (-268, y + 130), (hx - 21, hy + 22)], 3.2, shine)
-    b.line([(-266, y + 118), (-244, y + 124), (-221, y + 118)], 5, metal)
-
-    # наплечники
-    for m in (-1, 1):
-        def g(P, m=m):
-            return [(m * x_, y_) for x_, y_ in P]
-        for k, (dx, dy) in enumerate(((22, 40), (11, 20), (0, 0))):
-            P = g([(78 + dx, y + 18 + dy), (118 + dx, y + 4 + dy), (166 + dx, y + 20 + dy), (206 + dx * 1.3, y + 62 + dy), (160 + dx, y + 58 + dy), (112 + dx, y + 56 + dy)])
-            b.shape(P, (P[1], P[4], (mix(leather, "#FFFFFF", 0.24), leather)))
-            b.line(P[1:4], 3, metal if k == 2 else shine)
-        if not small:
-            for x_, y_ in ((112, 28), (140, 30), (166, 42)):
-                b.dot(m * x_, y + y_, 5, metal)
-
-    # плеть: рукоять-хотенд и раскалённая нить
-    b.line([(hx + 8, hy + 50), (hx - 6, hy - 44)], 13, mix(leather, "#FFFFFF", 0.22))
-    b.line([(hx + 8, hy + 50), (hx - 6, hy - 44)], 3, metal)
-    _nozzle(b, hx - 8, hy - 48, 0.9, metal, hot, up=True)
-    w1, w2 = 9 * math.sin(t * 1.7) * power ** 0.5, 12 * math.sin(t * 1.7 - 0.9) * power ** 0.5
-    lash = [(hx - 10, hy - 74), (hx - 22, hy - 150), (hx + 22 + w1, hy - 232), (hx + 84 + w1, hy - 246), (hx + 92 + w2, hy - 190), (hx + 40 + w2, hy - 176), (hx - 6 + w2, hy - 236), (hx - 58 + w2, hy - 330)]
-    if not sleep and not small:
-        b.line(lash, 13, "#66FF7A22", glow=8)
-    b.line(lash, 9 if small else 6, (lash[0], lash[-1], ("#E8521E", "#FF9A3D", "#FFE9A8")) if not sleep else "#6B3A30")
-    _hand(b, hx, hy, leather, shine)
+    b.limb([(-156, y + 62), (-206, y + 150), (-242, y + 226)], (82, 68, 54), wet(-250, -140))
+    b.limb([(-244, y + 232), (-250, y + 160), (hx, hy + 14)], (54, 46, 38), wet(-272, -218))
+    b.line([(-176, y + 70), (-216, y + 146)], 6, lit)
+    b.line([(-262, y + 214), (-266, y + 150), (hx - 17, hy + 26)], 4, lit)
+    if bare:
+        b.limb([(-249, y + 118), (hx, hy + 14)], (42, 34), SKIN2)
+    else:
+        b.line([(-270, y + 204), (-246, y + 214), (-222, y + 204)], 3, "#6C6F7C")
+    if has["whip"]:
+        b.line([(hx + 8, hy + 50), (hx - 6, hy - 44)], 13, "#2C2C35")
+        b.line([(hx + 8, hy + 50), (hx - 6, hy - 44)], 3, metal)
+        _nozzle(b, hx - 8, hy - 48, 0.9, metal, hot, up=True)
+        w1, w2 = 9 * math.sin(t * 1.7) * power ** 0.5, 12 * math.sin(t * 1.7 - 0.9) * power ** 0.5
+        lash = [(hx - 10, hy - 74), (hx - 22, hy - 150), (hx + 22 + w1, hy - 232), (hx + 84 + w1, hy - 246), (hx + 92 + w2, hy - 190), (hx + 40 + w2, hy - 176), (hx - 6 + w2, hy - 236), (hx - 58 + w2, hy - 330)]
+        if not sleep and not small:
+            b.line(lash, 13, "#66FF7A22", glow=8)
+        b.line(lash, 9 if small else 6, (lash[0], lash[-1], ("#E8521E", "#FF9A3D", "#FFE9A8")) if not sleep else "#6B3A30")
+    _hand(b, hx, hy, leather, lit, bare)
 
     # голова
     b.turn = tilt
@@ -289,8 +347,12 @@ def draw(pen, mood, f):
         b.line(FACE[1:10], 2.2, LINE)
     wink = happy and 1.2 < t % 5 < 2.6
     look = (2 + 4 * math.sin(t * 0.55), 0.8 * math.sin(t * 0.4))
-    _eye(b, "l", mood, t, False, look)
-    _eye(b, "r", mood, t, wink, look)
+    if has["mask"]:
+        b.shape([(0, 34), (-24, 42), (-60, 42), (-94, 18), (-122, -50), (-88, -34), (-52, -26), (-20, -18), (0, -6), (20, -18), (52, -26), (88, -34), (122, -50), (94, 18), (60, 42), (24, 42)],
+                ((-100, -30), (100, 40), ("#4A4C58", latex, "#1B1B22", latex, "#2A2A33")))
+        b.line([(-122, -50), (-88, -34), (-52, -26), (-20, -18), (0, -6), (20, -18), (52, -26), (88, -34), (122, -50)], 2.6, metal)
+    _eye(b, "l", mood, t, False, look, has["mask"])
+    _eye(b, "r", mood, t, wink, look, has["mask"])
     hop = 3 * max(0, math.sin(t * 0.7)) if not angry else 0
     if angry:
         b.shape([(-14, -18), (-40, -36), (-66, -44), (-86, -38), (-64, -36), (-40, -27)], "#8E2F10")
@@ -327,11 +389,12 @@ def draw(pen, mood, f):
         _nozzle(b, 104, 58, 0.6, metal, None)
 
     # корона из сопел
-    b.shape([(-78, -108), (-42, -132), (0, -140), (42, -133), (80, -110), (83, -128), (44, -152), (0, -160), (-44, -151), (-82, -126)],
-            ((-78, 0), (80, 0), (mix(metal, "#FFFFFF", 0.35), metal, mix(metal, "#000000", 0.4))))
-    b.dot(0, -147, 7, "#C2183F")
-    for x_, y_, k_ in ((-66, -136, 0.72), (-35, -154, 0.95), (0, -164, 1.3), (35, -155, 0.95), (67, -138, 0.72)):
-        _nozzle(b, x_, y_, k_ * (1.15 if small else 1), metal, hot, up=True)
+    if has["crown"]:
+        b.shape([(-78, -108), (-42, -132), (0, -140), (42, -133), (80, -110), (83, -128), (44, -152), (0, -160), (-44, -151), (-82, -126)],
+                ((-78, 0), (80, 0), (mix(metal, "#FFFFFF", 0.35), metal, mix(metal, "#000000", 0.4))))
+        b.dot(0, -147, 7, "#C2183F")
+        for x_, y_, k_ in ((-66, -136, 0.72), (-35, -154, 0.95), (0, -164, 1.3), (35, -155, 0.95), (67, -138, 0.72)):
+            _nozzle(b, x_, y_, k_ * (1.15 if small else 1), metal, hot, up=True)
     if not small and not sleep:                                                    # искры с хвоста
         for i in range(int(10 * power)):
             s_ = (t * 0.4 + i * 0.137) % 1

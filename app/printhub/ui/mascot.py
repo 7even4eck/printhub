@@ -273,7 +273,7 @@ MASCOTS = {
 class Mascot:
     """Живой рисунок маскота. back — цвет под ним: по нему подбираются видимые цвета."""
 
-    def __init__(self, who, p, back, width, mood="work", animated=True):
+    def __init__(self, who, p, back, width, mood="work", animated=True, full=False):
         self.name, self._draw = MASCOTS[who] if who != SECRET else ("Фила", ember.draw)
         self.who, self.p, self.fps = who, p, ember.FPS if who == SECRET else FPS
         self.k, self.mood, self.animated = width / W, mood, animated
@@ -290,7 +290,9 @@ class Mascot:
                 continue
             break
         self.body = body
-        self.root = cv.Canvas([], width=width, height=H * self.k)
+        self.full = full and who == SECRET
+        self.high = (ember.TALL if self.full else H) * self.k
+        self.root = cv.Canvas([], width=width, height=self.high)
         self.shown = None
         self.draw(0)
 
@@ -305,7 +307,10 @@ class Mascot:
         pen.p = self.p
         if self.who != SECRET:
             pen.floor()
-        self._draw(pen, self.mood, f)
+        if self.full:
+            self._draw(pen, self.mood, f, True)
+        else:
+            self._draw(pen, self.mood, f)
         self.root.shapes = pen.shapes
         return True
 
