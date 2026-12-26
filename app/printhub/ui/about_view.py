@@ -24,6 +24,7 @@ from .look_view import LookView
 from .mascot import MOODS
 
 log = logging.getLogger("printhub.ui")
+STAGE = "#3D403F"          # тёмная плашка в любой теме: светлые слова читаются и поверх рисунка
 SECTIONS = {"main": ("О программе", ft.Icons.INFO_OUTLINE), "use": ("Как пользоваться", ft.Icons.TOUCH_APP_OUTLINED),
             "look": ("Своё оформление", ft.Icons.PALETTE_OUTLINED), "net": ("Принтеры и сеть", ft.Icons.WIFI_ROUNDED), "help": ("Если что-то не так", ft.Icons.HEALING_OUTLINED)}
 
@@ -35,11 +36,10 @@ class AboutView:
     def open(self):
         p, (w, h) = self.p, self.app.win
         self.narrow = w < 820
+        self.width = min(900, w - 90)
+        self.room = self.width - 10 - (0 if self.narrow else 251)            # ширина содержимого
         height = max(300, min(660, h - 170))
-        lounge = self.app.door.here and w >= 960 and height >= 520            # есть где раскинуться
-        self.width = min(980 if lounge else 900, w - 90)
-        side = 290 if lounge else 210
-        self.nav = ft.Row(wrap=True, spacing=4, run_spacing=4) if self.narrow else ft.Column(spacing=4, width=side)
+        self.nav = ft.Row(wrap=True, spacing=4, run_spacing=4) if self.narrow else ft.Column(spacing=4, width=210)
         self.body = ft.Column(spacing=14, scroll=ft.ScrollMode.AUTO, expand=True)
         inside = ft.Container(self.body, expand=True, padding=ft.Padding(0, 0, 10, 0))
         content = ft.Column([self.nav, ft.Divider(height=1), inside], width=self.width, height=height, spacing=12) if self.narrow else \
@@ -51,18 +51,15 @@ class AboutView:
         self.helper = None
         self.app.guest = None
         if not self.narrow and height >= 460 and self.app._mascot(10, p["pill"]):
-            self.helper = Helper(self.app, min(side, (height - 305) / 0.92) if lounge else 200, p["glass_solid"], lounge)
+            self.helper = Helper(self.app, 200, p["glass_solid"])
             self.app.guest = self.helper.pet
-            self.helper.face.on_click, self.helper.face.on_long_press = self.poke, self.secret
-            self.lounge = lounge
-            if lounge:                                          # лежит позади разделов, во всю левую часть
-                self.helper.bubble.bottom = min(self.helper.pet.high * 0.985, height - 305)      # выше причёски, но не на разделах
-                content.controls[0] = ft.Stack([ft.Container(self.helper.root, width=side, height=height), self.nav], width=side, height=height)
-            else:
-                self.nav.height = height
-            dlg.content = ft.GestureDetector(content, hover_interval=60, on_hover=lambda e: self.helper.look(e.local_position.x, e.local_position.y - height))
+            self.nav.height = height
+            content.controls[0] = self.nav
+            dlg.content = ft.GestureDetector(content, hover_interval=60, on_hover=lambda e: self._look(e.local_position.x, e.local_position.y, height))
         self.taps = 0
         self.fill()
+        if self.helper:
+            self.app.guest = self.helper.pet
         self.page.show_dialog(dlg)
         if self.helper:
             self.helper.start(self.now)
@@ -88,11 +85,23 @@ class AboutView:
     def go(self, section):
         self.now = section
         self.body.controls = []                    # новый раздел открывается с начала, а не с места прокрутки старого
+        if self.helper:
+            self.helper.moving = True              # пока переходит на другое место, старый рисунок уже снят, а новый ещё не стоит
         self.page.update()
         self.fill()
         self.page.update()
         if self.helper:
+            self.app.guest, self.helper.moving = self.helper.pet, False
             self.helper.say(section)
+
+    def _look(self, x, y, height):
+        """Мышка в окне → куда смотреть. Глаза там, где сейчас помощник."""
+        self.helper.look(x - (self.width - 160), y - 74) if self.helper.stage else self.helper.look(x - 92, y - (height - 95))
+
+    @property
+    def wide(self):
+        """Плашка с логотипом просторная: есть где раскинуться."""
+        return self.app.door.here and self.room >= 500
 
     def fill(self):
         p = self.p
@@ -103,8 +112,15 @@ class AboutView:
                     ft.Text(name, size=14, color="#FFFFFF" if k == self.now else p["text"], font_family=p["font_b"] if k == self.now else p["font"], no_wrap=True)], spacing=10, tight=self.narrow),
             padding=ft.Padding(12, 10, 12, 10), border_radius=min(10, p["radius"]), bgcolor=T.GREEN if k == self.now else None, ink=True, on_click=lambda e, k=k: self.go(k))
             for k, (name, icon) in SECTIONS.items()]
-        if self.helper and not self.lounge:
-            self.nav.controls += [ft.Container(expand=True), self.helper.root]
+        stage = self.now == "main" and self.wide
+        if self.helper:
+            if stage:
+                self.helper.settle((self.app._mascot(640, STAGE, "work", True), 178))
+            elif self.helper.stage:
+                self.helper.settle(None)
+            self.helper.face.on_click, self.helper.face.on_long_press = self.poke, self.secret
+            if not stage:
+                self.nav.controls += [ft.Container(expand=True), self.helper.root]
         self.body.controls = getattr(self, self.now)()
 
     # ---------- кирпичики ----------
@@ -158,6 +174,8 @@ class AboutView:
                 state.value = "Готовых сборок на GitHub пока нет. Обновляйтесь файлом update_printhub.bat." if "404" in str(ex) else f"Не удалось проверить: {ex}"
             self.page.update()
 
+        if self.wide:
+            return [self._stage(), *self._main_rest(check, state)]
         pet = None
         if not self.helper:                                    # окно маленькое: маскот по-старому, рядом с логотипом
             pet = app.guest = app._mascot(210, p["pill"], "happy")
@@ -165,8 +183,26 @@ class AboutView:
                            self.t("Одно окно для всех 3D-принтеров в локальной сети. Без облака и без замены прошивки.")], spacing=12, expand=True, alignment=ft.MainAxisAlignment.CENTER)
         hero = ft.Container(ft.Row([words] + ([ft.Container(pet.root, on_click=self.poke, on_long_press=self.secret, tooltip=pet.name)] if pet else []), spacing=16), padding=20, bgcolor=p["pill"],
                             border_radius=min(18, p["radius"] + 6))
-        return [hero,
-                ft.Row([ft.FilledButton("Проверить обновления", icon=ft.Icons.SYSTEM_UPDATE, on_click=check),
+        return [hero, *self._main_rest(check, state)]
+
+    def _stage(self):
+        """Плашка с логотипом, на которой она полулежит во всю ширину. Низ рисунка уходит за край, слова поверх."""
+        p, helper = self.p, self.helper
+        pet = helper.pet if helper else self.app._mascot(640, STAGE, "work", True)
+        if not helper:
+            self.app.guest = pet
+        touch = helper.face if helper else ft.Container(on_click=self.poke, on_long_press=self.secret)
+        touch.width, touch.top, touch.bottom, touch.right = 290, 0, 0, 0
+        words = ft.Column([logo(p, STAGE, 64), ft.Text(f"Версия {VERSION}" + (" · портативная" if is_portable() else ""), size=20, color="#F2F1EB", font_family=p["font_b"]),
+                           ft.Text("Одно окно для всех 3D-принтеров в локальной сети. Без облака и без замены прошивки.", size=14, color="#DDE0E6", width=300)], spacing=12, tight=True)
+        veil = ft.LinearGradient([ft.Colors.with_opacity(0.4, STAGE), ft.Colors.with_opacity(0.22, STAGE), ft.Colors.with_opacity(0, STAGE)], stops=[0, 0.4, 0.62])
+        layers = [ft.Container(pet.root, right=0, top=0), ft.Container(gradient=veil, left=0, top=0, bottom=0, width=self.room), ft.Container(words, left=20, top=20), touch]
+        if helper:
+            layers.append(ft.Container(helper.root, right=250, top=14))
+        return ft.Container(ft.Stack(layers, clip_behavior=ft.ClipBehavior.HARD_EDGE), height=pet.high, bgcolor=STAGE, border_radius=min(18, p["radius"] + 6), clip_behavior=ft.ClipBehavior.ANTI_ALIAS)
+
+    def _main_rest(self, check, state):
+        return [ft.Row([ft.FilledButton("Проверить обновления", icon=ft.Icons.SYSTEM_UPDATE, on_click=check),
                         ft.OutlinedButton("Страница на GitHub", icon=ft.Icons.OPEN_IN_NEW, on_click=lambda _: webbrowser.open(REPO_URL))], wrap=True, spacing=10), state,
                 self.h("Как обновиться"),
                 self.t("Закройте PrintHub, запустите update_printhub.bat, потом start_printhub.bat. Принтеры и настройки останутся."),

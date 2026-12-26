@@ -15,7 +15,7 @@ SKIN, SKIN2, SHADE, LINE = "#FFD6BA", "#F0B497", "#C98066", "#8E4A3C"
 JACKET, LASH = "#1B191F", "#22100F"
 
 
-LOUNGE = 406                                  # высота поля, когда полулежит на краю стола
+LOUNGE = 147.5                                # высота поля, когда полулежит на всю плашку: низ уходит за край
 TALL = 900                                   # высота поля, когда она в полный рост (ширина та же, 400)
 # что можно надеть и снять: ключ → (название, надето ли сначала)
 THINGS = {"crown": ("Корона", True), "mask": ("Маска", False), "choker": ("Ошейник с шипами", True), "gloves": ("Перчатки", True), "whip": ("Плеть", True), "cape": ("Плащ", False)}
@@ -203,26 +203,19 @@ def _emblem(b, x, y, k, metal, hot, glow):
     b.poly([(x + 7 * k, y + 20 * k), (x + 13 * k, y + 20 * k), (x + 9 * k, y + 36 * k), (x - 9 * k, y + 36 * k), (x - 13 * k, y + 20 * k)], hot)
 
 
-def _lounge(b, t, y, metal, hot, rim, lit, bare, sleep, cape, whip):
-    """Полулёжа на краю печатного стола: руки за спиной, ноги болтаются."""
+def _lounge(b, t, y, rim, lit, bare, sleep, cape):
+    """Полулёжа во всю плашку: руки за спиной, колено вверху, голень болтается. Рисуется головой влево, плашка зеркалит."""
     dark = "#0B0B0F"
 
     def wet(p0, p1):
         return p0, p1, (dark, "#1B1B22", "#5A5D6B", "#17171E", dark, dark, "#2A2B34", dark)
-    # стол
-    b.poly([(-266, 612), (486, 612), (470, 650), (-266, 650)], "#2B2A31")
-    b.line([(-262, 613), (484, 613)], 5, metal)
-    b.line([(-262, 640), (474, 640)], 3, "#FF8A3D" if not sleep else "#6B3A30")
     if cape:
         b.shape([(-110, 225), (-60, 330), (40, 470), (150, 600), (-150, 610), (-250, 606), (-190, 420)], ((-100, 230), (-100, 610), ("#7C1230", "#2A0612")))
-    if whip:                                                                      # плеть свернулась рядом
-        coil = [(-150 + 78 * math.cos(a * 0.7), 596 + 13 * math.sin(a * 0.7) - a * 0.35) for a in range(26)]
-        b.line(coil, 8, (coil[0], coil[12], ("#E8521E", "#FFC23D")) if not sleep else "#6B3A30")
 
-    def leg(knee, hip, phase, near):
+    def leg(knee, hip, turn, swing, phase, near):
         kx, ky = knee
         b.limb([hip, ((hip[0] + kx) / 2, (hip[1] + ky) / 2 - 6), (kx, ky)], (166, 144, 96), wet((kx - 190, ky - 40), (kx - 120, ky + 140)))
-        a = 0.32 + 0.34 * math.sin(t * 1.9 + phase) * (0.25 if sleep else 1)      # качается от колена
+        a = turn + swing * math.sin(t * 1.9 + phase) * (0.25 if sleep else 1)      # качается от колена
         dx, dy = math.sin(a), math.cos(a)
 
         def at(P):                                                                # (вперёд, вниз вдоль голени) → точка
@@ -240,7 +233,7 @@ def _lounge(b, t, y, metal, hot, rim, lit, bare, sleep, cape, whip):
     # дальние рука и нога
     b.limb([(-10, 300), (-62, 450), (-52, 598)], (70, 54, 42), "#121217")
     b.shape([(-34, 586), (-66, 584), (-108, 600), (-104, 612), (-40, 614)], SHADE if bare else "#1B1B22")
-    leg((612, 392), (330, 536), 2.1, False)
+    leg((722, 262), (380, 590), 0.62, 0.06, 2.1, False)
 
     # корпус
     b.shape([(-38, y - 14), (-84, y + 22), (-122, y + 62), (-92, y + 150), (-12, y + 250), (62, y + 330), (128, y + 414), (236, 616), (330, 610), (384, 556), (330, 478), (252, y + 238), (218, y + 172),
@@ -251,7 +244,7 @@ def _lounge(b, t, y, metal, hot, rim, lit, bare, sleep, cape, whip):
     b.line([(-78, y + 60), (-52, y + 134), (20, y + 226), (96, y + 330)], 8, lit)
     b.line([(238, y + 226), (300, 476), (352, 540)], 3, rim)
 
-    leg((590, 424), (300, 556), 0.0, True)
+    leg((700, 218), (360, 570), 1.42, 0.2, 0.0, True)
 
     # ближняя рука: упирается за спиной
     b.limb([(-92, y + 62), (-158, y + 210), (-186, y + 268), (-176, 592)], (88, 66, 60, 42), wet((-215, 0), (-100, 0)))
@@ -275,7 +268,7 @@ def draw(pen, mood, f, full=False, lounge=False):
     wine = "#7C1230"
     hot = "#8A918D" if sleep else ("#FFF3C4" if angry else ("#FF7A3D" if int(t * 2) % 2 else "#FF9450"))
     breath = 1.5 * math.sin(t * 1.6)
-    b = Brush(pen, 84, 132, 0.315) if lounge else Brush(pen, 190, 142, 0.345) if full else Brush(pen, 176, 184, 0.45)
+    b = Brush(pen, 94, 45, 0.2) if lounge else Brush(pen, 190, 142, 0.345) if full else Brush(pen, 176, 184, 0.45)
     tilt = -0.06 + 0.012 * math.sin(t * 0.9) + (0.05 * pen.gaze[0] if pen.gaze else 0)
     y = 176 + breath
 
@@ -357,7 +350,7 @@ def draw(pen, mood, f, full=False, lounge=False):
     b.shape([(-37, 60), (-34, 130), (-40, 180), (40, 180), (34, 130), (37, 60)], SHADE)
     b.shape([(-31, 104), (31, 104), (34, 142), (0, 158), (-34, 138)], "#A86450")
     if lounge:
-        _lounge(b, t, y, metal, hot, rim, lit, bare, sleep, has["cape"], has["whip"])
+        _lounge(b, t, y, rim, lit, bare, sleep, has["cape"])
         b.shape([(-38, 60), (-34, 130), (-44, 178), (44, 178), (34, 130), (38, 60)], SHADE)
         b.shape([(-31, 104), (31, 104), (34, 142), (0, 158), (-34, 138)], "#A86450")
         b.shape([(-42, y - 24), (0, y - 14), (42, y - 24), (70, y + 14), (0, y + 30), (-66, y + 24)], latex)

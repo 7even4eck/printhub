@@ -303,7 +303,7 @@ class Mascot:
         self.full = full and who == SECRET
         self.lounge = lounge and who == SECRET
         self.high = (ember.TALL if self.full else ember.LOUNGE if self.lounge else H) * self.k
-        self.root = cv.Canvas([], width=width, height=self.high)
+        self.root = cv.Canvas([], width=width, height=self.high, scale=ft.Scale(scale_x=-1, scale_y=1) if self.lounge else None)
         self.shown = None
         self.draw(0)
 
@@ -323,6 +323,7 @@ class Mascot:
         if self.full:
             self._draw(pen, self.mood, f, True)
         elif self.lounge:
+            pen.gaze = gaze and (-gaze[0], gaze[1])            # рисунок будет отражён зеркально
             self._draw(pen, self.mood, f, lounge=True)
         else:
             self._draw(pen, self.mood, f)

@@ -14,26 +14,28 @@ QUIET = 28                 # столько секунд тишины, и ска
 
 
 class Helper:
-    def __init__(self, app, width, back, lounge=False):
-        self.app, self.page, p = app, app.page, app.pal
-        self.pet = app._mascot(width, back, "work", lounge)
-        self.words = ember_words.TALK if app.door.here else TALK[self.pet.who]
+    def __init__(self, app, width, back):
+        self.app, self.page, self.width, self.back = app, app.page, width, back
+        self.stage, self.moving = None, False
+        self.pet = None
+        self.words = ember_words.TALK if app.door.here else TALK[app.cfg.settings.mascot]
         self.turn, self.spoke, self.over_at, self.last = 0, time.time(), 0.0, ""
+        self.settle(None)
+
+    def settle(self, stage):
+        """Занять место: None — под разделами, иначе (рисунок, ширина реплики) — во всю плашку с логотипом."""
+        p, mood, width = self.app.pal, self.pet.mood if self.pet else "work", stage[1] if stage else self.width
+        self.turn += 1
+        self.stage = stage
+        self.pet = stage[0] if stage else self.app._mascot(self.width, self.back, mood)
+        self.pet.mood = mood
         # вся фраза стоит на месте сразу, непроизнесённая часть прозрачная: строки не прыгают
         self.said, self.rest = ft.TextSpan(""), ft.TextSpan("", style=ft.TextStyle(color="#00000000"))
-        self.text = ft.Text(size=13, color=p["text"], spans=[self.said, self.rest])
-        self.bubble = ft.Container(self.text, padding=ft.Padding(12, 9, 12, 9), bgcolor=p["pill"], width=width, visible=False,
-                                   border_radius=ft.BorderRadius(top_left=12, top_right=12, bottom_left=2, bottom_right=12))
-        self.face = ft.Container(self.pet.root, on_hover=self._over)
-        if self.pet.lounge:                                    # полулежит на фоне: реплика над головой, поверх волос
-            self.bubble.width = width * 0.82
-            self.bubble.left, self.bubble.bottom = 0, self.pet.high * 0.9
-            self.face.left, self.face.bottom = 0, 0
-            self.root = ft.Stack([self.face, self.bubble], width=width, expand=True)
-            self.eyes = width * 0.21, self.pet.high - width * 0.34
-        else:
-            self.root = ft.Column([self.bubble, self.face], spacing=8, tight=True)
-            self.eyes = 92, 95
+        self.text = ft.Text(size=13, color="#F2F1EB" if stage else p["text"], spans=[self.said, self.rest])
+        self.bubble = ft.Container(self.text, padding=ft.Padding(12, 9, 12, 9), bgcolor="#1F2226" if stage else p["pill"], width=width, visible=False,
+                                   border_radius=ft.BorderRadius(top_left=12, top_right=12, bottom_left=12 if stage else 2, bottom_right=2 if stage else 12))
+        self.face = ft.Container(None if stage else self.pet.root, on_hover=self._over)
+        self.root = self.bubble if stage else ft.Column([self.bubble, self.face], spacing=8, tight=True)
 
     def start(self, section):
         now = datetime.now().hour
@@ -42,7 +44,7 @@ class Helper:
 
     @property
     def alive(self):
-        return self.app.guest is self.pet
+        return self.moving or self.app.guest is self.pet
 
     # ---------- речь ----------
     def say(self, key="", text=""):
@@ -79,8 +81,7 @@ class Helper:
 
     # ---------- взгляд и прикосновения ----------
     def look(self, x, y):
-        """Мышка от левого нижнего угла помощника, в точках."""
-        x, y = x - self.eyes[0], y + self.eyes[1]
+        """Мышка относительно глаз, в точках."""
         self.pet.gaze = (max(-1.0, min(1.0, x / 340)), max(-1.0, min(1.0, y / 240)))
 
     def _over(self, e):
