@@ -41,7 +41,9 @@ from .card import GlassCard, PrinterCard, fmt_time
 from .console_view import PANEL, ROW_MAX, ROW_MIN, ConsolePanel, ConsoleRow, header_row
 from .hint import CardHint, FileHint
 from .logo import logo
-from .mascot import MASCOTS, MOODS, Mascot, mood_of
+from . import ember_words
+from .ember_door import Door
+from .mascot import MASCOTS, MOODS, SECRET, Mascot, mood_of
 from .layout import GAP, HEAD, columns, grouped, headline, side_by_side, tile
 
 log = logging.getLogger("printhub.ui")
@@ -101,6 +103,7 @@ class PrintHubApp:
         self.fmt_time = fmt_time
         self.panel = None                # панель справа в оформлении «Пульт»
         self.pet = None                  # маскот вверху окна
+        self.door = Door(self)
         self.guest = None                # маскот в открытом окне: поиск, «О приложении»
         self.hint = CardHint(page)       # подсказка у мышки
         self.file_picker = ft.FilePicker()
@@ -183,7 +186,7 @@ class PrintHubApp:
             return ft.IconButton(icon, tooltip=tip, icon_color=p["on_ground"], width=44, height=44, on_click=on_click,
                                  style=ft.ButtonStyle(shape=shape))
         header = ft.Row([
-            logo(p, p["ground"], 50), self.head_box,
+            self.door.wrap(logo(p, p["ground"], 50)), self.head_box,
             ft.Row([ft.OutlinedButton("Порядок", icon=ft.Icons.SORT_ROUNDED, height=44, on_click=lambda e: self.open_sort(),
                                       style=ft.ButtonStyle(shape=shape, color=p["on_ground"], side=ft.BorderSide(1, p["edge"]))) if words else
                     tool(ft.Icons.SORT_ROUNDED, "Порядок", lambda e: self.open_sort()),
@@ -257,14 +260,14 @@ class PrintHubApp:
     def _mascot(self, width, back, mood="work"):
         """Выбранный маскот или None. Незнакомое имя (настройки от другой версии) — тоже без маскота."""
         st = self.cfg.settings
-        return Mascot(st.mascot, self.pal, back, width, mood, st.animations) if st.mascot in MASCOTS else None
+        return Mascot(st.mascot, self.pal, back, width, mood, st.animations) if st.mascot in MASCOTS or self.door.here else None
 
     def _pet_mood(self):
         """Настроение маскота вверху: по всем принтерам сразу."""
         if self.pet:
             self.pet.mood = mood_of(s.view for s in self.slots)
             self.pet.root.visible = bool(self.slots) and self.win[0] >= 760      # в узком окне место нужнее словам, на пустом экране есть большой
-            self.pet.root.tooltip = f"{self.pet.name}: {MOODS[self.pet.mood]}"
+            self.pet.root.tooltip = f"{self.pet.name}: {ember_words.idle(self.pet.mood) if self.door.here else MOODS[self.pet.mood]}"
             self.pet.tick(time.time())
 
     def _items(self):
@@ -754,6 +757,8 @@ class PrintHubApp:
             msg = (f"{name}: ошибка", f"Код ошибки {st.error}. Проверьте принтер.")
         elif new == "offline" and old not in ("offline",) and s.notify_offline:
             msg = (f"{name}: нет связи", "Принтер пропал из сети")
+        if msg and self.door.here and ember_words.order(new):
+            msg = (msg[0], f"{ember_words.order(new)} {msg[1]}")      # причина и цифры остаются
         if msg:
             log.info("Уведомление: %s — %s", *msg)
             if new == "error" or time.time() >= self.quiet_until:       # «Не беспокоить» не прячет только ошибки
@@ -829,6 +834,7 @@ class PrintHubApp:
                 for m in (self.pet, self.host if not self.slots else None):
                     if m and m.root.visible:
                         m.tick(now)
+                self.door.tick(now)
                 if self.guest and not self.guest.tick(now):
                     self.guest = None
             await asyncio.sleep(1 / 15)
@@ -1526,21 +1532,27 @@ class PrintHubApp:
             ft.DropdownOption(key="ask", text="Спросить")])
 
         # маскоты: живые картинки, выбранный обведён
-        chosen, tiles = {"who": s.mascot if s.mascot in MASCOTS else "none"}, ft.Row(wrap=True, spacing=8, run_spacing=8)
+        chosen, tiles = {"who": s.mascot if s.mascot in MASCOTS or self.door.here else "none"}, ft.Row(wrap=True, spacing=8, run_spacing=8)
+
+        def everyone():
+            return [*MASCOTS, *([SECRET] if self.door.open else []), "none"]
 
         def pick(who):
+            if who == SECRET == chosen["who"]:
+                self.door.farewell(pick)
+                return
             chosen["who"] = who
-            tiles.controls = [tile_for(w) for w in [*MASCOTS, "none"]]
+            tiles.controls = [tile_for(w) for w in everyone()]
             tiles.update()
 
         def tile_for(who):
             on = chosen["who"] == who
-            art = Mascot(who, p, p["pill"], 116, "happy" if on else "work", False).root if who in MASCOTS else \
+            art = Mascot(who, p, p["pill"], 116, "happy" if on else "work", False).root if who != "none" else \
                 ft.Container(ft.Icon(ft.Icons.BLOCK, size=34, color=p["muted"]), width=116, height=100, alignment=ft.Alignment.CENTER)
-            return ft.Container(ft.Column([art, ft.Text(MASCOTS[who][0] if who in MASCOTS else "Без маскота", size=13, color=p["text"])], spacing=4, tight=True,
+            return ft.Container(ft.Column([art, ft.Text(MASCOTS[who][0] if who in MASCOTS else "Фила" if who == SECRET else "Без маскота", size=13, color=p["text"])], spacing=4, tight=True,
                                           horizontal_alignment=ft.CrossAxisAlignment.CENTER), padding=ft.Padding(12, 10, 12, 8), bgcolor=p["pill"], border_radius=min(12, p["radius"]),
                                 border=ft.Border.all(2, p["ok"] if on else "#00000000"), on_click=lambda e: pick(who))
-        tiles.controls = [tile_for(w) for w in [*MASCOTS, "none"]]
+        tiles.controls = [tile_for(w) for w in everyone()]
 
         def save(_):
             s.animations, s.mascot = anim.value, chosen["who"]
@@ -1623,7 +1635,12 @@ class PrintHubApp:
 
         pet = self.guest = self._mascot(170, p["glass_solid"], "happy")
 
+        taps = {"n": 0}
+
         def next_mood(_):
+            taps["n"] += 1
+            if self.door.here and taps["n"] == 18:
+                self.page.run_task(self.door.confess)
             pet.mood = list(MOODS)[(list(MOODS).index(pet.mood) + 1) % len(MOODS)]
         self.page.show_dialog(self._dialog("О приложении", ft.Column([
             ft.Row([logo(p, p["glass_solid"], 60), ft.Container(expand=True)] + ([ft.Container(pet.root, on_click=next_mood, tooltip=pet.name)] if pet else [])),

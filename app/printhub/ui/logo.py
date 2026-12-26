@@ -43,6 +43,13 @@ def _path(data: str, k: float):
     return out
 
 
+def heat(canvas, color):
+    """Перекрасить сопло на готовом логотипе."""
+    s = list(canvas.shapes)
+    s[-2] = cv.Path(s[-2].elements, paint=ft.Paint(color=color, style=ft.PaintingStyle.FILL))
+    canvas.shapes = s
+
+
 def logo(pal, back: str, height: float):
     """back — цвет, на котором стоит логотип. Зелёный хотенд остаётся зелёным, если его видно на фоне."""
     k = height / H

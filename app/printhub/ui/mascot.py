@@ -9,6 +9,7 @@ from functools import lru_cache
 import flet as ft
 import flet.canvas as cv
 
+from . import ember
 from ..looks import contrast, mix
 
 W, H, FPS = 400, 345, 2.5
@@ -261,6 +262,7 @@ def katushka(pen, mood, f):
         pen.curve((84, 262), [((44, 300), (end, 330))], 7, HOT)
 
 
+SECRET = "ember"
 MASCOTS = {
     "sloyonik": ("Слоёник", sloyonik),
     "hotik": ("Хотик", hotik),
@@ -272,7 +274,8 @@ class Mascot:
     """Живой рисунок маскота. back — цвет под ним: по нему подбираются видимые цвета."""
 
     def __init__(self, who, p, back, width, mood="work", animated=True):
-        self.name, self._draw = MASCOTS[who]
+        self.name, self._draw = MASCOTS[who] if who != SECRET else ("Фила", ember.draw)
+        self.who, self.p, self.fps = who, p, ember.FPS if who == SECRET else FPS
         self.k, self.mood, self.animated = width / W, mood, animated
         self.back, self.small = back, width < 90
         # цвет пластика из палитры; если на этом фоне он теряется, берём светлее или темнее
@@ -293,12 +296,15 @@ class Mascot:
 
     def draw(self, now) -> bool:
         """Перерисовать, если кадр сменился."""
-        f = int(now * FPS) % 360 if self.animated else 5
+        fps = min(self.fps, 3) if self.small else self.fps          # крошечному рисунку плавность не нужна, а процессор бережём
+        f = int(int(now * fps) * self.fps / fps) % 3600 if self.animated else 5
         if (f, self.mood) == self.shown:
             return False
         self.shown = (f, self.mood)
         pen = Pen(self.k, self.body, self.back, self.small)
-        pen.floor()
+        pen.p = self.p
+        if self.who != SECRET:
+            pen.floor()
         self._draw(pen, self.mood, f)
         self.root.shapes = pen.shapes
         return True
