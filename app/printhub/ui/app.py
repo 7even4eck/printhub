@@ -910,9 +910,12 @@ class PrintHubApp:
 
         def fit_files():
             """Списку файлов всё место, что осталось в окне от остального."""
-            files_list.height = max(200, self.win[1] - 475 - (45 if st.ace else 0) - (40 if net.visible else 0))
+            files_list.height = max(200, self.win[1] - 433 - (45 if st.ace else 0) - (40 if net.visible else 0))
         busy = ft.ProgressRing(width=18, height=18, visible=False)
-        info = ft.Text(size=13, color=p["muted"])
+        info = ft.Text(size=13, color=p["muted"], visible=False)
+
+        def say(text):
+            info.value, info.visible = text, bool(text)
 
         async def act(coro, ok_text):
             try:
@@ -947,7 +950,7 @@ class PrintHubApp:
                 files = await d.refresh_files()
             except Exception as ex:
                 files = []
-                info.value = f"Не получилось: {ex}"
+                say(f"Не получилось: {ex}")
             busy.visible = False
             files_list.controls = [
                 ft.Container(ft.Row([
@@ -988,7 +991,7 @@ class PrintHubApp:
             slot.downloading, share = True, [0.0]
 
             def show(text):
-                info.value = text
+                say(text)
                 try:
                     info.update()
                 except Exception:                          # окно уже закрыли, копирование продолжается
@@ -1014,19 +1017,22 @@ class PrintHubApp:
             if not files:
                 return
             path = files[0].path
-            busy.visible, info.value = True, f"Загружаю {files[0].name}…"
+            busy.visible = True
+            say(f"Загружаю {files[0].name}…")
             self.page.update()
             try:
                 name = await d.upload(path)
                 if d.kind == "anycubic":
                     slot.paints[name] = await asyncio.to_thread(read_paints, path)
-                info.value = f"Файл загружен: {name}"
+                say(f"Файл загружен: {name}")
                 busy.visible = False
                 self.page.update()
+                self.page.run_task(load_files)             # новый файл сразу виден в списке
                 ask_start(name)
             except Exception as ex:
                 log.exception("Загрузка не удалась")
-                busy.visible, info.value = False, f"Загрузка не удалась: {ex}"
+                busy.visible = False
+                say(f"Загрузка не удалась: {ex}")
                 self.page.update()
 
         controls, words = [], self.cfg.settings.labels
@@ -1099,10 +1105,10 @@ class PrintHubApp:
             net, head, ft.Row(controls, wrap=True, spacing=8), ace,
             ft.Divider(),
             ft.Row([ft.Text("Файлы на принтере", weight=ft.FontWeight.W_600), busy, ft.Container(expand=True),
+                    button(p, words, ft.Icons.UPLOAD_FILE, "Загрузить", upload, "main", "Загрузить файл с компьютера и напечатать", 40),
                     button(p, words, ft.Icons.REFRESH, "Обновить", lambda _: self.page.run_task(load_files), "plain", "Обновить список файлов", 40)]),
+            info,                                          # ход загрузки и копирования: рядом с кнопкой, а не внизу
             files_list,
-            ft.FilledButton("Загрузить файл и напечатать", icon=ft.Icons.UPLOAD_FILE, on_click=upload),
-            info,
         ], tight=True, spacing=10, width=460, scroll=ft.ScrollMode.AUTO)
         def top(icon, tip, on_click):
             return ft.IconButton(icon, icon_color=p["muted"], icon_size=24, tooltip=tip, on_click=on_click)
