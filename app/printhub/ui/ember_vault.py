@@ -1,10 +1,11 @@
 """Её тайник. Текст зашифрован по-настоящему: ключ получается из слов, а самих слов здесь нет."""
 import asyncio
 import base64
+import hashlib
 import logging
-import os
 import random
 import re
+import struct
 import zlib
 
 import flet as ft
@@ -17,21 +18,40 @@ from . import ember_words as say
 log = logging.getLogger("printhub.ui")
 
 
+SMALL = {"ну", "же", "ка", "а", "и", "уже", "мой", "эй", "нам", "все", "что", "ж", "так", "вот", "фила", "госпожа", "пожалуйста"}       # словечки, которые ничего не меняют
+SLOT = 40
+
+
 def _key(words: str, salt: bytes) -> bytes:
-    plain = re.sub(r"[\W_]+", " ", words.lower().replace("ё", "е")).strip()        # регистр, запятые и точки не важны
-    return base64.urlsafe_b64encode(Scrypt(salt=salt, length=32, n=2 ** 15, r=8, p=1).derive(plain.encode("utf-8")))
+    """Ключ из слов. Регистр, знаки, порядок слов и мелкие словечки не важны."""
+    found = re.findall(r"\w+", words.lower().replace("ё", "е"))
+    plain = " ".join(sorted(w for w in found if w not in SMALL))
+    return Scrypt(salt=salt, length=32, n=2 ** 15, r=8, p=1).derive(plain.encode("utf-8"))
 
 
-def seal(text: str, words: str) -> bytes:
-    salt = os.urandom(16)
-    return salt + base64.urlsafe_b64decode(Fernet(_key(words, salt)).encrypt(zlib.compress(text.encode("utf-8"), 9)))
+def slot(words: str, salt: bytes, master: bytes) -> bytes:
+    """Один ключ на связке: метка, по которой его находим, и главный ключ, закрытый этими словами."""
+    k = _key(words, salt)
+    return hashlib.sha256(k + b"tag").digest()[:8] + bytes(a ^ b for a, b in zip(master, hashlib.sha256(k + b"wrap").digest()))
+
+
+def seal(text: str, salt: bytes, slots: list, master: bytes) -> bytes:
+    body = Fernet(base64.urlsafe_b64encode(master)).encrypt(zlib.compress(text.encode("utf-8"), 9))
+    return salt + struct.pack(">I", len(slots)) + b"".join(slots) + base64.urlsafe_b64decode(body)
 
 
 def unseal(data: bytes, words: str) -> str | None:
-    try:
-        return zlib.decompress(Fernet(_key(words, data[:16])).decrypt(base64.urlsafe_b64encode(data[16:]))).decode("utf-8")
-    except (InvalidToken, ValueError):
-        return None
+    salt, n = data[:16], struct.unpack(">I", data[16:20])[0]
+    k = _key(words, salt)
+    tag, ring, body = hashlib.sha256(k + b"tag").digest()[:8], data[20:20 + n * SLOT], data[20 + n * SLOT:]
+    for i in range(0, len(ring), SLOT):
+        if ring[i:i + 8] == tag:
+            master = bytes(a ^ b for a, b in zip(ring[i + 8:i + SLOT], hashlib.sha256(k + b"wrap").digest()))
+            try:
+                return zlib.decompress(Fernet(base64.urlsafe_b64encode(master)).decrypt(base64.urlsafe_b64encode(body))).decode("utf-8")
+            except (InvalidToken, ValueError):
+                return None
+    return None
 
 
 class Vault:
