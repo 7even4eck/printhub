@@ -23,7 +23,7 @@ from .. import creality, looks
 from ..anycubic import AnycubicPrinter, material_of, read_paints
 from ..camera import CameraServer
 from ..creality import CrealityPrinter
-from ..discovery import candidate_networks, describe, identify, scan
+from ..discovery import candidate_networks, describe as describe_nets, identify, scan
 from .. import manual
 from ..logs import export_logs
 from ..netinfo import mac_for
@@ -39,6 +39,7 @@ from .look_view import LookView
 from .buttons import bed_icon, button, nozzle_icon
 from .card import GlassCard, PrinterCard, fmt_time
 from .console_view import PANEL, ROW_MAX, ROW_MIN, ConsolePanel, ConsoleRow, header_row
+from .hint import CardHint
 from .logo import logo
 from .layout import GAP, HEAD, columns, grouped, headline, side_by_side, tile
 
@@ -97,6 +98,7 @@ class PrintHubApp:
         self.quiet_until = 0.0           # «Не беспокоить» до этого времени
         self.fmt_time = fmt_time
         self.panel = None                # панель справа в оформлении «Пульт»
+        self.hint = CardHint(page)       # подсказка у мышки
         self.file_picker = ft.FilePicker()
         page.services.append(self.file_picker)
         self.clipboard = ft.Clipboard()
@@ -200,6 +202,8 @@ class PrintHubApp:
             padding=40, alignment=ft.Alignment.CENTER, visible=False)
         page.controls.clear()
         self.panel = None
+        self.hint.leave()
+        self.hint.style(self.dark)
         if p["layout"] == "rows":                 # «Пульт»: слева строки, справа панель выбранного принтера
             self.grid = ft.Column(spacing=0)
             self.columns_box, self.panel_box = ft.Container(), ft.Container()
@@ -210,7 +214,7 @@ class PrintHubApp:
                         self.panel_box], spacing=0, expand=True, vertical_alignment=ft.CrossAxisAlignment.START)], spacing=0, expand=True)], expand=True))
         else:
             body = ft.Column([self.header_box, self.empty, self.grid], spacing=GAP, scroll=ft.ScrollMode.AUTO, expand=True)
-            page.add(ft.Stack([self.bed, ft.Container(body, padding=ft.Padding(PAD, 22, PAD, 0), expand=True)], expand=True))
+            page.add(ft.Stack([self.bed, ft.Container(body, padding=ft.Padding(PAD, 22, PAD, 0), expand=True), self.hint.box], expand=True))
         # пересоздаём карточки под новое оформление
         for slot in self.slots:
             self._make_card(slot)
@@ -220,6 +224,7 @@ class PrintHubApp:
         kind = {"rows": ConsoleRow, "tall": GlassCard}.get(self.pal["layout"], PrinterCard)
         slot.card = kind(slot.entry, self.pal, self.select if kind is ConsoleRow else self.open_printer, self.open_rename, self.cfg.settings,
                                 self.copy_text, self.on_module, self.taken, self.hover_one)
+        slot.card.hint = self.hint
         slot.card.modules, slot.card.plastic = slot.modules(), slot.plastic
         if slot.driver and slot.driver.state:
             slot.card.apply(slot.driver.state, slot.view, self.cfg.settings.ready_temp, time.time())
@@ -395,7 +400,7 @@ class PrintHubApp:
         p = self.pal
         name = ft.Text(slot.entry.title, color=p["text"], style=ft.TextStyle(size=34, font_family=p["font_name"], decoration=ft.TextDecoration.NONE, decoration_color="#00000000"))
         ghost = ft.Container(name, width=slot.card.w, height=slot.card.h, alignment=ft.Alignment.CENTER, opacity=0.85, bgcolor=p["glass_solid"], border=ft.Border.all(2, p["line"]), border_radius=p["radius"])
-        drag = ft.Draggable(root, group="cards", content_feedback=ghost, data=slot)
+        drag = ft.Draggable(root, group="cards", content_feedback=ghost, data=slot, on_drag_start=lambda e: self.hint.leave())
         return ft.DragTarget(drag, group="cards", on_accept=lambda e, to=slot: self.move_slot(e.src.data, to))
 
     def move_slot(self, slot, to):
@@ -701,6 +706,7 @@ class PrintHubApp:
                 slot.card.root.update()
             except Exception:
                 pass
+            self.hint.refresh(slot.card)
             if self.panel and self.panel.slot is slot:
                 self._feed_panel()
                 try:
@@ -852,6 +858,7 @@ class PrintHubApp:
 
     # ---------- диалоги ----------
     def _dialog(self, title, content, actions):
+        self.hint.leave()
         p = self.pal
         return ft.AlertDialog(title=ft.Text(title, weight=ft.FontWeight.W_700), content=content, actions=actions,
                               bgcolor=p["glass_solid"], shape=ft.RoundedRectangleBorder(radius=self.pal["radius"] + 2))
@@ -1391,7 +1398,7 @@ class PrintHubApp:
 
         async def run_scan():
             nets = candidate_networks([s.entry.ip for s in self.slots], self.cfg.settings.subnets)
-            status.value = "Ищу: " + describe(nets)
+            status.value = "Ищу: " + describe_nets(nets)
             self.page.update()
 
             def prog(k):

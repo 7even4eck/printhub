@@ -209,6 +209,8 @@ class CardBase:
         self.view, self.state = "offline", None
         self.mac_failed = False      # MAC узнать не удалось (например, принтер за другим роутером)
         self.hovered = False
+        self.hint = None             # подсказка у мышки, одна на всё окно
+        self.on_badge = False        # мышка над значком, у которого своя подсказка
         self.modules = {}            # что показать: ответ принтера + решения человека
         self.plastic = None          # цвет пластика этого принтера; None — цвет палитры
         self._mods_shown = None
@@ -247,19 +249,25 @@ class CardBase:
         self.ip_chip, self.ip_val = self._net_chip("IP")
         self.mac_chip, self.mac_val = self._net_chip("MAC")
 
-    def details(self):
-        """Плашка поверх карточки: видна, пока курсор над ней. IP и MAC живут в окне принтера."""
-        p = self.pal
-        self.net_box = ft.Container(
-            ft.Column([self.file_txt, self.sub_txt,
-                       ft.Row([ft.Row([nozzle_icon(p["muted"]), self.noz_txt], spacing=5, tight=True),        # на узкой карточке стол уйдёт на вторую строку
-                               ft.Row([bed_icon(p["muted"]), self.bed_txt], spacing=5, tight=True)], spacing=11, run_spacing=2, wrap=True)], spacing=4, tight=True),
-            left=10, bottom=10, padding=10, border_radius=max(6, p["radius"] - 6), visible=False, bgcolor=p["glass_solid"],
-            border=ft.Border.all(1, p["edge"]))
-        return self.net_box
+    def hint_rows(self):
+        """Подробности для подсказки у мышки: (заголовок, пояснение, [(значок, имя, значение)])."""
+        s, v = self.state, self.view
+        if s is None or v == "offline":
+            return self.model, "Нет связи с принтером", []
+
+        def icon(name):
+            return lambda color: ft.Icon(name, size=18, color=color)
+        rows = []
+        if v in ("print", "pause", "stopping") and s.total_layers:
+            rows.append((icon(ft.Icons.LAYERS_OUTLINED), "Слой", f"{s.layer} из {s.total_layers}"))
+        rows += [(nozzle_icon, "Сопло", self.noz_txt.value), (bed_icon, "Стол", self.bed_txt.value)]
+        if self.modules.get("chamber"):
+            rows.append((icon(ft.Icons.THERMOSTAT), "В корпусе", f"{self.modules['chamber']}°"))
+        return (self.file_txt.value or self.model).removesuffix(".gcode"), self.sub_txt.value if v == "heat" else "", rows
 
     def frame(self, content):
         p = self.pal
+        content = ft.GestureDetector(content, on_hover=self._on_move, hover_interval=25)
         return ft.Container(content, border_radius=p["radius"], blur=ft.Blur(24, 24) if p["card_alpha"] < 1 else None,
                             clip_behavior=ft.ClipBehavior.HARD_EDGE, on_click=lambda e: self.on_open(self), on_hover=self._on_hover)
 
@@ -274,7 +282,7 @@ class CardBase:
         """Подобрать размер крупного числа под текст."""
 
     def show_details(self, on: bool):
-        self.net_box.visible, self.edit_btn.opacity = on, 1 if on else 0
+        self.edit_btn.opacity = 1 if on else 0
 
     def paint(self):
         """Цвета карточки под этап: обычная, «можно снимать» (зелёная) или ошибка (красный контур)."""
@@ -326,10 +334,26 @@ class CardBase:
             self.on_enter(self)
         self.set_hover(inside)
 
+    def _on_move(self, e):
+        if not self.hint:
+            return
+        # у карандаша и значков внизу свои подсказки, две сразу не показываем
+        if self.on_badge or (e.local_position.x > self.w - 66 and e.local_position.y < 62):
+            self.hint.leave(self)
+        else:
+            self.hint.move(self, e.global_position.x, e.global_position.y)
+
+    def _on_badge(self, e):
+        self.on_badge = e.data is True or str(e.data).lower() == "true"
+
     def set_hover(self, inside: bool, update=True):
         if inside == self.hovered:
             return
         self.hovered = inside
+        if not inside:
+            self.on_badge = False
+            if self.hint:
+                self.hint.leave(self)
         self.show_details(inside)
         if not update:
             return
@@ -390,10 +414,11 @@ class CardBase:
         if sign == self._mods_shown:
             return
         self._mods_shown, out = sign, []
+        self.on_badge = False
         soft = "#DDF3E4" if view == "ready" else p["muted"]
 
         def badge(content, tip, what=None):
-            out.append(ft.Container(content, height=30, padding=ft.Padding(5, 5, 5, 5), border_radius=4, tooltip=tip, ink=bool(what),
+            out.append(ft.Container(content, height=30, padding=ft.Padding(5, 5, 5, 5), border_radius=4, tooltip=tip, ink=bool(what), on_hover=self._on_badge,
                                     on_click=(lambda e, w=what: self.on_module(self, w)) if what else None))
 
         def icon(name, color=None):
@@ -468,7 +493,7 @@ class PrinterCard(CardBase):
             ft.Row([self.place_txt, self.mods], spacing=6, height=30, vertical_alignment=ft.CrossAxisAlignment.CENTER),
             self.taken_btn], spacing=4), top=0, right=0, bottom=0, padding=ft.Padding(4, 18, 20, 18))
         self.art.root.left, self.art.root.top = 12, 14
-        self.stack = ft.Stack([self.art.root, self.info, self.details()])
+        self.stack = ft.Stack([self.art.root, self.info])
         return self.frame(self.stack)
 
     def set_size(self, w: float, h: float):
@@ -480,7 +505,6 @@ class PrinterCard(CardBase):
         self.art.set_size(art - 16, h - 28)
         self.info.left = art + 8
         self.text_w = w - art - 32
-        self.net_box.width = max(200, min(320, art - 8))
         self.name_txt.size = max(26, min(40, h * 0.105))
         self.fit()
 
@@ -503,7 +527,7 @@ class GlassCard(CardBase):
             self.status_txt, self.art_box, self.pct_txt, self.time_txt,
             ft.Row([self.place_txt, self.mods], spacing=6, height=30, vertical_alignment=ft.CrossAxisAlignment.CENTER),
             self.taken_btn], spacing=4), left=0, right=0, top=0, bottom=0, padding=ft.Padding(24, 20, 20, 18))
-        self.stack = ft.Stack([self.info, self.details()])
+        self.stack = ft.Stack([self.info])
         return self.frame(self.stack)
 
     def set_size(self, w: float, h: float):
@@ -512,7 +536,6 @@ class GlassCard(CardBase):
         self.w, self.h = w, h
         self.root.width, self.root.height = self.stack.width, self.stack.height = w, h
         self.name_txt.size = max(22, min(30, h * 0.045))
-        self.net_box.width = min(320, w - 20)
         self.fit()
 
     def fit(self):
