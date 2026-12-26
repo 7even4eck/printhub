@@ -63,6 +63,7 @@ class Settings:
     desc2: bool = False
     groups: bool = True            # заголовки групп, когда делим по производителю, модели, месту…
     animations: bool = True
+    mascot: str = "sloyonik"       # маскот: ключ из ui/mascot.py или none
     labels: bool = False           # подписи у кнопок; без них — значки с подсказками
     ready_temp: int = 35           # «можно снимать», когда стол остыл до этой температуры
     notify_finished: bool = True

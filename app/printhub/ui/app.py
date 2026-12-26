@@ -41,6 +41,7 @@ from .card import GlassCard, PrinterCard, fmt_time
 from .console_view import PANEL, ROW_MAX, ROW_MIN, ConsolePanel, ConsoleRow, header_row
 from .hint import CardHint, FileHint
 from .logo import logo
+from .mascot import MASCOTS, MOODS, Mascot, mood_of
 from .layout import GAP, HEAD, columns, grouped, headline, side_by_side, tile
 
 log = logging.getLogger("printhub.ui")
@@ -99,6 +100,8 @@ class PrintHubApp:
         self.quiet_until = 0.0           # «Не беспокоить» до этого времени
         self.fmt_time = fmt_time
         self.panel = None                # панель справа в оформлении «Пульт»
+        self.pet = None                  # маскот вверху окна
+        self.guest = None                # маскот в открытом окне: поиск, «О приложении»
         self.hint = CardHint(page)       # подсказка у мышки
         self.file_picker = ft.FilePicker()
         page.services.append(self.file_picker)
@@ -169,7 +172,9 @@ class PrintHubApp:
         self.bed = cv.Canvas([], left=0, top=0)              # сетка стола
         self.grid = ft.Row(wrap=True, spacing=GAP, run_spacing=GAP, alignment=ft.MainAxisAlignment.START)
         self.head_txt = ft.Text(size=19, color=p["on_ground"], max_lines=2, overflow=ft.TextOverflow.ELLIPSIS)
-        self.head_box = ft.Container(self.head_txt, expand=True, padding=ft.Padding(20, 0, 12, 0))
+        self.pet = self._mascot(56, p["ground"], mood_of(s.view for s in self.slots))
+        self.head_txt.expand = True
+        self.head_box = ft.Container(ft.Row(([self.pet.root] if self.pet else []) + [self.head_txt], spacing=14), expand=True, padding=ft.Padding(20, 0, 12, 0))
         shape = ft.RoundedRectangleBorder(radius=min(12, p["radius"]))
         btn_style = ft.ButtonStyle(shape=shape, bgcolor=p["on_ground"], color=p["ground"], padding=ft.Padding(18, 0, 18, 0),
                                    text_style=ft.TextStyle(size=16, font_family=p["font_b"]))
@@ -192,9 +197,10 @@ class PrintHubApp:
         self.header, self.sort_btn = header, header.controls[2].controls[0]
         self._sort_tip()
         self.header_box = ft.Column([header], spacing=10)
+        self.host = self._mascot(230, p["ground"])          # встречает, пока принтеров нет
         self.empty = ft.Container(
             ft.Column([
-                ft.Icon(ft.Icons.PRINT_OUTLINED, size=56, color=p["on_ground_soft"]),
+                self.host.root if self.host else ft.Icon(ft.Icons.PRINT_OUTLINED, size=56, color=p["on_ground_soft"]),
                 ft.Text("Принтеров пока нет", size=22, weight=ft.FontWeight.W_700, color=p["on_ground"]),
                 ft.Text("PrintHub найдёт принтеры Creality и Anycubic в вашей сети. Принтеры и компьютер должны быть в одной сети.",
                         size=14, color=p["on_ground_soft"], text_align=ft.TextAlign.CENTER),
@@ -248,6 +254,19 @@ class PrintHubApp:
         tools.wrap = self.narrow
         self.refresh_grid()
 
+    def _mascot(self, width, back, mood="work"):
+        """Выбранный маскот или None. Незнакомое имя (настройки от другой версии) — тоже без маскота."""
+        st = self.cfg.settings
+        return Mascot(st.mascot, self.pal, back, width, mood, st.animations) if st.mascot in MASCOTS else None
+
+    def _pet_mood(self):
+        """Настроение маскота вверху: по всем принтерам сразу."""
+        if self.pet:
+            self.pet.mood = mood_of(s.view for s in self.slots)
+            self.pet.root.visible = bool(self.slots) and self.win[0] >= 760      # в узком окне место нужнее словам, на пустом экране есть большой
+            self.pet.root.tooltip = f"{self.pet.name}: {MOODS[self.pet.mood]}"
+            self.pet.tick(time.time())
+
     def _items(self):
         out = []
         for s in self.slots:
@@ -296,6 +315,7 @@ class PrintHubApp:
             self.grid.controls = cells + ([ft.Container(width=max(1, room[0]), height=1)] if slots else [])
         self.shown = self._shape(groups)
         self.head_txt.value = headline(items)
+        self._pet_mood()
         self.empty.visible = not self.slots
         self.page.update()
 
@@ -503,6 +523,7 @@ class PrintHubApp:
                 time.time() - getattr(self, "hover_at", 0) < 60 and any(s.card and s.card.hovered for s in self.slots)):
             self.refresh_grid()
             return
+        self._pet_mood()
         text = headline(items)
         if text != self.head_txt.value:
             self.head_txt.value = text
@@ -804,6 +825,12 @@ class PrintHubApp:
                         c.redraw(now)
             if not self.hidden and self.panel and self.panel.animated and self.panel.state is not None:
                 self.panel.redraw(now)
+            if not self.hidden:
+                for m in (self.pet, self.host if not self.slots else None):
+                    if m and m.root.visible:
+                        m.tick(now)
+                if self.guest and not self.guest.tick(now):
+                    self.guest = None
             await asyncio.sleep(1 / 15)
 
     async def watch_loop(self):
@@ -1426,6 +1453,12 @@ class PrintHubApp:
                            ft.Text(f"{item.get('model', '')} · {item['ip']}", size=12, color=p["muted"]), *note], spacing=0, expand=True),
                 btn]), padding=10, border_radius=4, bgcolor=p["pill"])
 
+        pet = self.guest = self._mascot(120, p["glass_solid"])
+
+        def mood(name):
+            if pet:
+                pet.mood = name
+
         async def run_scan():
             nets = candidate_networks([s.entry.ip for s in self.slots], self.cfg.settings.subnets)
             status.value = "Ищу: " + describe_nets(nets)
@@ -1442,6 +1475,7 @@ class PrintHubApp:
             results.controls = [row(f) for f in found] or [ft.Text(
                 "Не нашёл. Принтер в другой сети? Введите его IP ниже (на экране принтера: Настройки → Сеть).", size=13, color=p["muted"])]
             status.value = f"Найдено: {len(found)}"
+            mood("happy" if found else "oops")
             self.page.update()
 
         async def add_ip(_):
@@ -1463,10 +1497,11 @@ class PrintHubApp:
                 self.cfg.settings.subnets.append(net)
                 self.cfg.save()
             status.value = f"Найден {item['hostname']}"
+            mood("happy")
             self.page.update()
 
         self.page.show_dialog(self._dialog("Добавить принтер", ft.Column([
-            status, bar, results, ft.Row([ip_field, ft.FilledButton("Проверить", on_click=add_ip)])],
+            ft.Row(([pet.root] if pet else []) + [ft.Column([status, bar], spacing=12, expand=True)], spacing=16), results, ft.Row([ip_field, ft.FilledButton("Проверить", on_click=add_ip)])],
             tight=True, spacing=12, width=480, scroll=ft.ScrollMode.AUTO),
             [ft.TextButton("Готово", on_click=lambda _: self.close())]))
         self.page.run_task(run_scan)
@@ -1490,8 +1525,25 @@ class PrintHubApp:
             ft.DropdownOption(key="tray", text="Спрятать к часам"), ft.DropdownOption(key="exit", text="Закрыть программу"),
             ft.DropdownOption(key="ask", text="Спросить")])
 
+        # маскоты: живые картинки, выбранный обведён
+        chosen, tiles = {"who": s.mascot if s.mascot in MASCOTS else "none"}, ft.Row(wrap=True, spacing=8, run_spacing=8)
+
+        def pick(who):
+            chosen["who"] = who
+            tiles.controls = [tile_for(w) for w in [*MASCOTS, "none"]]
+            tiles.update()
+
+        def tile_for(who):
+            on = chosen["who"] == who
+            art = Mascot(who, p, p["pill"], 116, "happy" if on else "work", False).root if who in MASCOTS else \
+                ft.Container(ft.Icon(ft.Icons.BLOCK, size=34, color=p["muted"]), width=116, height=100, alignment=ft.Alignment.CENTER)
+            return ft.Container(ft.Column([art, ft.Text(MASCOTS[who][0] if who in MASCOTS else "Без маскота", size=13, color=p["text"])], spacing=4, tight=True,
+                                          horizontal_alignment=ft.CrossAxisAlignment.CENTER), padding=ft.Padding(12, 10, 12, 8), bgcolor=p["pill"], border_radius=min(12, p["radius"]),
+                                border=ft.Border.all(2, p["ok"] if on else "#00000000"), on_click=lambda e: pick(who))
+        tiles.controls = [tile_for(w) for w in [*MASCOTS, "none"]]
+
         def save(_):
-            s.animations = anim.value
+            s.animations, s.mascot = anim.value, chosen["who"]
             s.on_close, s.labels = on_close.value, labels.value
             if boot.value != boot_was:
                 try:
@@ -1522,7 +1574,7 @@ class PrintHubApp:
 
         look_box = look.section()
         dlg = look.dlg = self._dialog("Настройки", ft.Column([
-            look_box, ft.Row([anim, labels], wrap=True, spacing=24), ft.Divider(),
+            look_box, ft.Text("Маскот", weight=ft.FontWeight.W_600), tiles, ft.Row([anim, labels], wrap=True, spacing=24), ft.Divider(),
             ft.Text("Окно", weight=ft.FontWeight.W_600, visible=bool(self.tray)), on_close, boot,
             ft.Text("Печать", weight=ft.FontWeight.W_600), ready,
             ft.Text("Уведомления", weight=ft.FontWeight.W_600), *boxes.values(),
@@ -1569,8 +1621,12 @@ class PrintHubApp:
                 log.exception("Не удалось сохранить логи")
                 self.toast(f"Не удалось сохранить логи: {ex}")
 
+        pet = self.guest = self._mascot(170, p["glass_solid"], "happy")
+
+        def next_mood(_):
+            pet.mood = list(MOODS)[(list(MOODS).index(pet.mood) + 1) % len(MOODS)]
         self.page.show_dialog(self._dialog("О приложении", ft.Column([
-            logo(p, p["glass_solid"], 60),
+            ft.Row([logo(p, p["glass_solid"], 60), ft.Container(expand=True)] + ([ft.Container(pet.root, on_click=next_mood, tooltip=pet.name)] if pet else [])),
             ft.Text(f"Версия {VERSION}" + (" · портативная" if is_portable() else ""), size=16, weight=ft.FontWeight.W_600),
             ft.Text(f"Настройки и логи: {real(data_dir())}", size=12, color=p["muted"], selectable=True),
             ft.Text("Авторы: 7even4eck и Claude (Anthropic). Лицензия MIT.", size=13),
