@@ -25,7 +25,7 @@ class ConsoleRow(CardBase):
         self.place_txt.size = 14
         self.pct_txt.size, self.pct_txt.style = 17, None
         self.noz_txt.size, self.noz_txt.font_family = 16, p["font"]
-        self.chip = ft.Container(self.status_txt, padding=ft.Padding(9, 4, 9, 4), border_radius=3)
+        self.chip = ft.Container(self.status_txt, padding=ft.Padding(9, 4, 9, 4), border_radius=min(14, p["radius"]))
         self.bar = cv.Canvas([], height=44)
         self.c_name = ft.Column([self.name_txt, self.place_txt], spacing=0, alignment=ft.MainAxisAlignment.CENTER)
         self.c_state = ft.Row([self.chip])
@@ -61,7 +61,7 @@ class ConsoleRow(CardBase):
     def paint(self):
         p, v = self.pal, self.view
         base = p["card"] if self.selected else p["ground"]
-        self.root.bgcolor = base
+        self.root.bgcolor = base if self.selected or p["background"] == "clean" else None      # рисунок фона виден сквозь строки
         self.root.border = ft.Border(bottom=ft.BorderSide(1, p["grid"]))
         self.name_txt.color = self.time_txt.color = self.pct_txt.color = self.noz_txt.color = p["text"]
         self.place_txt.color = p["muted"]
@@ -142,7 +142,7 @@ class ConsolePanel(CardBase):
         self.file_txt.max_lines, self.file_txt.no_wrap = 2, False
         self.noz_txt.size = self.bed_txt.size = 20
         self.main = ft.FilledButton("", height=48, width=PANEL - 48)
-        shape = ft.RoundedRectangleBorder(radius=3)
+        shape = ft.RoundedRectangleBorder(radius=min(12, p["radius"]))
 
         def small(text, on_click):
             return ft.OutlinedButton(text, height=44, expand=True, on_click=on_click, style=ft.ButtonStyle(
@@ -151,7 +151,7 @@ class ConsolePanel(CardBase):
         self.ctl_btn = small("Управление", lambda e: self.app.open_control(self.slot))
         self.stop_btn = small("Стоп", lambda e: self.app.ask_stop(self.slot))
         label = lambda t: ft.Text(t, size=13, color=p["muted"])
-        self.art_box = ft.Container(self.art.root, bgcolor=p["ground"], border_radius=3, alignment=ft.Alignment.CENTER, padding=10)
+        self.art_box = ft.Container(self.art.root, bgcolor=p["ground"], border_radius=min(20, p["radius"]), alignment=ft.Alignment.CENTER, padding=10)
         self.top = ft.Column([
             ft.Column([ft.Row([self.name_txt, self.edit_btn], spacing=0),
                        ft.Row([self.place_txt, self.mods], spacing=6, height=30)], spacing=0),
@@ -162,7 +162,9 @@ class ConsolePanel(CardBase):
             self.ip_chip, self.mac_chip], spacing=12, scroll=ft.ScrollMode.AUTO, expand=True)
         self.set_net_texts()
         return ft.Container(ft.Column([self.top, self.main, ft.Row([self.stop_btn, self.files_btn, self.ctl_btn], spacing=8)], spacing=10),
-                            width=PANEL, bgcolor=p["card"], padding=ft.Padding(24, 18, 24, 20))
+                            width=PANEL, bgcolor=T.alpha(p["card"], p["card_alpha"]), padding=ft.Padding(24, 18, 24, 20),
+                            blur=ft.Blur(24, 24) if p["card_alpha"] < 1 else None,
+                            border=ft.Border(left=ft.BorderSide(p["border"], p["edge"])) if p["border"] else None)
 
     def show_details(self, on):
         pass
@@ -187,7 +189,7 @@ class ConsolePanel(CardBase):
         }.get(v, ("Напечатать файл", lambda e: self.app.open_printer(self.slot.card)))
         self.main.content, self.main.on_click = text, do
         self.main.visible = v not in ("offline", "stopping", "done", "cool", "error")
-        self.main.style = ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=3), bgcolor=T.GREEN, color="#FFFFFF",
+        self.main.style = ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=min(12, p["radius"])), bgcolor=T.GREEN, color="#FFFFFF",
                                          text_style=ft.TextStyle(size=16, font_family=p["font_b"]))
         self.stop_btn.visible = v in ("print", "heat", "pause")
         self.ctl_btn.disabled = v == "offline"

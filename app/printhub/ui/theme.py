@@ -43,9 +43,12 @@ def background(p, w, h):
     def paint(color, width=1.0, fill=False):
         return ft.Paint(color=color, stroke_width=width, stroke_cap=ft.StrokeCap.ROUND,
                         style=ft.PaintingStyle.FILL if fill else ft.PaintingStyle.STROKE)
-    if p["style"] == "console":
-        return []                       # чистый лист: в «Пульте» главное строки
-    if p["style"] != "glass":
+    if p["background"] == "clean":
+        return []
+    if p["background"] == "dots":
+        dots = [ft.Offset(x, y) for x in range(20, int(w) + 1, 26) for y in range(20, int(h) + 1, 26)]
+        return [cv.Points(points=dots, point_mode=cv.PointMode.POINTS, paint=paint(p["grid"], 5))]
+    if p["background"] == "grid":
         lines = []
         for x in range(40, int(w) + 1, 40):
             lines += [cv.Path.MoveTo(x, 0), cv.Path.LineTo(x, h)]

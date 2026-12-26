@@ -110,7 +110,8 @@ class PrintHubApp:
         st = self.cfg.settings
         key = (st.look, st.palettes.get(st.look, "main"), self.is_dark)
         if getattr(self, "_pal_key", None) != key:
-            self._pal, self._pal_key = looks.palette(looks.get(*key[:2]), key[2]), key
+            look = looks.get_look(st.look)
+            self._pal, self._pal_key = looks.palette(looks.get(looks.BASE[look["layout"]], key[1]), key[2], look), key
         return self._pal
 
     def build(self):
@@ -142,12 +143,12 @@ class PrintHubApp:
         self.grid = ft.Row(wrap=True, spacing=GAP, run_spacing=GAP, alignment=ft.MainAxisAlignment.START)
         self.head_txt = ft.Text(size=19, color=p["on_ground"], max_lines=2, overflow=ft.TextOverflow.ELLIPSIS)
         self.head_box = ft.Container(self.head_txt, expand=True, padding=ft.Padding(20, 0, 12, 0))
-        shape = ft.RoundedRectangleBorder(radius={"glass": 12, "console": 3}.get(p["style"], 4))
+        shape = ft.RoundedRectangleBorder(radius=min(12, p["radius"]))
         btn_style = ft.ButtonStyle(shape=shape, bgcolor=p["on_ground"], color=p["ground"], padding=ft.Padding(18, 0, 18, 0),
                                    text_style=ft.TextStyle(size=16, font_family=p["font_b"]))
         self.sort_box = ft.Dropdown(
             value=self.cfg.settings.sort, width=250, text_size=16, content_padding=ft.Padding(12, 13, 8, 13),
-            border_color=p["edge"], border_radius={"glass": 12, "console": 3}.get(p["style"], 4), color=p["text"], filled=True, fill_color=p["card"], bgcolor=p["sheet"],
+            border_color=p["edge"], border_radius=min(12, p["radius"]), color=p["text"], filled=True, fill_color=p["card"], bgcolor=p["sheet"],
             tooltip="Порядок карточек", on_select=self.set_sort, options=[
                 ft.DropdownOption(key="need", text="Сначала где нужен я"), ft.DropdownOption(key="time", text="Кто раньше закончит"),
                 ft.DropdownOption(key="name", text="По имени"), ft.DropdownOption(key="own", text="Свой порядок")])
@@ -176,14 +177,14 @@ class PrintHubApp:
             padding=40, alignment=ft.Alignment.CENTER, visible=False)
         page.controls.clear()
         self.panel = None
-        if p["style"] == "console":                 # «Пульт»: слева строки, справа панель выбранного принтера
+        if p["layout"] == "rows":                 # «Пульт»: слева строки, справа панель выбранного принтера
             self.grid = ft.Column(spacing=0)
             self.columns_box, self.panel_box = ft.Container(), ft.Container()
             rows = ft.Column([self.empty, self.grid], spacing=0, scroll=ft.ScrollMode.AUTO, expand=True)
-            page.add(ft.Column([
+            page.add(ft.Stack([self.bed, ft.Column([
                 ft.Container(self.header_box, padding=ft.Padding(PAD, 14, PAD, 14), border=ft.Border(bottom=ft.BorderSide(2, p["text"]))),
                 ft.Row([ft.Container(ft.Column([self.columns_box, rows], spacing=0), padding=ft.Padding(PAD - 12, 0, PAD - 12, 0), expand=True),
-                        self.panel_box], spacing=0, expand=True, vertical_alignment=ft.CrossAxisAlignment.START)], spacing=0, expand=True))
+                        self.panel_box], spacing=0, expand=True, vertical_alignment=ft.CrossAxisAlignment.START)], spacing=0, expand=True)], expand=True))
         else:
             body = ft.Column([self.header_box, self.empty, self.grid], spacing=GAP, scroll=ft.ScrollMode.AUTO, expand=True)
             page.add(ft.Stack([self.bed, ft.Container(body, padding=ft.Padding(PAD, 22, PAD, 0), expand=True)], expand=True))
@@ -193,7 +194,7 @@ class PrintHubApp:
         self.relayout()
 
     def _make_card(self, slot: Slot):
-        kind = {"console": ConsoleRow, "glass": GlassCard}.get(self.pal["style"], PrinterCard)
+        kind = {"rows": ConsoleRow, "tall": GlassCard}.get(self.pal["layout"], PrinterCard)
         slot.card = kind(slot.entry, self.pal, self.select if kind is ConsoleRow else self.open_printer, self.open_rename, self.cfg.settings,
                                 self.copy_text, self.on_module, self.taken, self.hover_one)
         slot.card.modules, slot.card.plastic = slot.modules(), slot.plastic
@@ -243,10 +244,10 @@ class PrintHubApp:
         head_h = 50 + (54 if self.narrow else 0)
         if w < 560 and self.narrow:
             head_h += 50
-        if self.pal["style"] == "console":
+        if self.pal["layout"] == "rows":
             self._console_layout(slots, w, h, head_h + 30, how)
         else:
-            place = columns if self.pal["style"] == "glass" else tile
+            place = columns if self.pal["layout"] == "tall" else tile
             for slot, (cw, ch) in zip(slots, place(len(slots), w - 2 * PAD, h - 22 - head_h - 2 * GAP)):
                 slot.card.set_size(cw, ch)
                 if slot.card.state is not None:
@@ -1164,7 +1165,7 @@ class PrintHubApp:
             ft.Text("Уведомления", weight=ft.FontWeight.W_600), *boxes.values(),
             ft.Text("Камера", weight=ft.FontWeight.W_600), shots,
             ft.Text("Сеть", weight=ft.FontWeight.W_600), subnets,
-        ], tight=True, spacing=10, width=min(600, self.win[0] - 90), scroll=ft.ScrollMode.AUTO, height=min(620, self.win[1] - 190)),
+        ], tight=True, spacing=10, width=min(724, self.win[0] - 90), scroll=ft.ScrollMode.AUTO, height=min(620, self.win[1] - 190)),
             [ft.TextButton("Отмена", on_click=cancel), ft.FilledButton("Сохранить", on_click=save)])
         self.page.show_dialog(dlg)
 

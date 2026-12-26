@@ -22,7 +22,7 @@ import flet as ft
 import flet.canvas as cv
 
 from . import theme as T
-from ..looks import visible_on
+from ..looks import contrast, visible_on
 from .part import N, TOP, VIEW_H, VIEW_W, clip, layer_y, shape_for
 
 PASS = 3.2             # секунд на один проход хотенда вдоль слоя
@@ -280,8 +280,13 @@ class CardBase:
         """Цвета карточки под этап: обычная, «можно снимать» (зелёная) или ошибка (красный контур)."""
         p, ready = self.pal, self.view == "ready"
         self.root.bgcolor = p["ready"] if ready else T.alpha(p["card"], p["card_alpha"])
-        self.root.border = ft.Border.all(3 if self.view == "error" else 1,
-                                         p["ready"] if ready else p["bad"] if self.view == "error" else p["edge"])
+        if self.view == "error":
+            width, color = max(3, p["border"]), p["bad"]
+        elif ready:                                  # на зелёном фоне зелёной карточке нужен светлый край
+            width, color = (2, "#A5EBC1") if contrast(p["ready"], p["ground"]) < 1.6 else (1, p["ready"])
+        else:
+            width, color = p["border"], p["edge"]
+        self.root.border = ft.Border.all(width, color)
         main, soft = ("#FFFFFF", "#DDF3E4") if ready else (p["text"], p["muted"])
         self.name_txt.color = self.pct_txt.color = self.time_txt.color = main
         self.place_txt.color = self.edit_btn.icon_color = soft
@@ -475,8 +480,9 @@ class PrinterCard(CardBase):
 
     def fit(self):
         if self.h:
+            p = self.pal
             n = max(3, len(self.pct_txt.value or ""))
-            self.pct_txt.size = round(max(48, min(170, self.h * (0.25 if self.view == "ready" else 0.31), self.text_w / (0.45 * n))))
+            self.pct_txt.size = round(max(48, min(170, self.h * (0.25 if self.view == "ready" else 0.31), self.text_w / (p["digit"] * n))))
 
 
 class GlassCard(CardBase):
@@ -505,7 +511,7 @@ class GlassCard(CardBase):
         if not self.h:
             return
         n = max(3, len(self.pct_txt.value or ""))
-        self.pct_txt.size = big = round(max(44, min(84, self.h * 0.11, (self.w - 48) / (0.62 * n))))
+        self.pct_txt.size = big = round(max(44, min(84, self.h * 0.11, (self.w - 48) / (self.pal["digit"] * n))))
         # всё, что не деталь: имя, состояние, число, время, место, кнопка и отступы
         rest = 44 + 24 + big + 28 + 30 + 38 + 34 + (48 if self.view == "ready" else 0)
         size = (self.w - 44, max(60, self.h - rest))

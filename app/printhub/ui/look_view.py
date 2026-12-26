@@ -1,5 +1,6 @@
-"""Внешний вид в настройках (тема, оформление, палитра) и окно «Своя палитра» с живой подсказкой, что за что отвечает."""
+"""Внешний вид в настройках (тема, оформление, палитра) и два редактора: своё оформление и своя палитра."""
 import colorsys
+import json
 import logging
 import os
 import time
@@ -33,56 +34,96 @@ class LookView:
 
     def fill(self):
         st, p = self.app.cfg.settings, self.app.pal
+        base = looks.BASE[looks.get_look(st.look)["layout"]]
         cur = st.palettes.get(st.look, "main")
-        own, bad = looks.own()
-        tiles = [self.tile(k, t, cur) for k, t in looks.BUILTIN[st.look].items()]
-        tiles += [self.tile(k, t, cur, mine=True) for k, t in own.items() if t["look"] == st.look]
+        own_looks, bad = looks.own("looks")
+        own_pals, bad2 = looks.own("palettes")
+        look_tiles = [self.look_tile(k, d) for k, d in looks.LOOKS.items()] + [self.look_tile(k, d, mine=True) for k, d in own_looks.items()]
+        tiles = [self.tile(k, t, cur) for k, t in looks.BUILTIN[base].items()]
+        tiles += [self.tile(k, t, cur, mine=True) for k, t in own_pals.items() if t["look"] == base]
 
         def seg(values, sel, on):
             return ft.SegmentedButton(selected=[sel], show_selected_icon=False, on_change=lambda e: on(list(e.control.selected)[0]),
                                       segments=[ft.Segment(value=k, label=ft.Text(n, no_wrap=True)) for k, n in values.items()])
         self.box.controls = [
             self.head("Тема"), seg(looks.THEMES, st.theme, lambda v: self.set(theme=v)),
-            self.head("Оформление"), ft.Row([self.look_tile(k, n) for k, n in looks.LOOKS.items()], wrap=True, spacing=8, run_spacing=8),
-            self.head("Цветовая палитра"), ft.Row(tiles, wrap=True, spacing=8, run_spacing=8),
-            ft.Row([ft.OutlinedButton("Своя палитра", icon=ft.Icons.PALETTE_OUTLINED, on_click=lambda e: self.edit()),
-                    ft.TextButton("Загрузить из файла", icon=ft.Icons.FILE_OPEN_OUTLINED, on_click=lambda e: self.app._bg(self.load())),
-                    *([ft.TextButton("Папка и памятка", icon=ft.Icons.FOLDER_OPEN, on_click=lambda e: os.startfile(str(looks.folder())))]
-                      if os.name == "nt" else [])], wrap=True, spacing=6),
-            *[ft.Text(f"Не прочиталась {b}", size=13, color=p["bad"]) for b in bad]]
+            self.head("Оформление"), ft.Row(look_tiles + [self.plus("looks", 160, 96)], wrap=True, spacing=8, run_spacing=8),
+            self.head("Цветовая палитра"), ft.Row(tiles + [self.plus("palettes", 100, 66)], wrap=True, spacing=8, run_spacing=8),
+            *[ft.Text(f"Не прочитался файл {b}", size=13, color=p["bad"]) for b in bad + bad2]]
 
-    def look_tile(self, key, name):
-        """Плитка оформления: крошечный экран, чтобы было видно, как всё расставлено."""
-        st, p = self.app.cfg.settings, self.app.pal
-        q, on, W, H = looks.palette(looks.get(key, st.palettes.get(key, "main")), self.app.is_dark), key == st.look, 160, 96
+    def plus(self, kind, w, h):
+        """Плитка «плюс» в конце ряда: создать в редакторе или взять из файла."""
+        p = self.app.pal
+        what = "оформление" if kind == "looks" else "палитру"
+        items = [ft.PopupMenuItem("Создать в редакторе", icon=ft.Icons.TUNE if kind == "looks" else ft.Icons.PALETTE_OUTLINED,
+                                  on_click=lambda e: self.edit_look() if kind == "looks" else self.edit()),
+                 ft.PopupMenuItem("Добавить из файла", icon=ft.Icons.FILE_OPEN_OUTLINED, on_click=lambda e: self.app._bg(self.load()))]
+        if os.name == "nt":
+            items.append(ft.PopupMenuItem("Открыть папку с памяткой", icon=ft.Icons.FOLDER_OPEN,
+                                          on_click=lambda e: os.startfile(str(looks.folder(kind)))))
+        face = ft.Column([ft.Container(ft.Icon(ft.Icons.ADD_ROUNDED, size=34, color=p["text"]), width=w, height=h, border_radius=4,
+                                       alignment=ft.Alignment.CENTER, bgcolor=p["pill"], border=ft.Border.all(1, p["edge"])),
+                          ft.Container(ft.Text("Добавить", size=13, color=p["text"]), height=24 if kind == "looks" else 28,
+                                       alignment=ft.Alignment.CENTER_LEFT)], spacing=4, tight=True)
+        return ft.Container(ft.PopupMenuButton(content=face, items=items, tooltip=f"Добавить {what}", padding=0),
+                            padding=7 if kind == "looks" else 6, width=w + (14 if kind == "looks" else 12))
+
+    def menu(self, edit, item, key):
+        return ft.PopupMenuButton(icon=ft.Icons.MORE_VERT, icon_size=18, icon_color=self.app.pal["muted"], width=28, height=24, padding=0,
+                                  tooltip="Изменить, поделиться, удалить", items=[
+            ft.PopupMenuItem("Изменить", icon=ft.Icons.EDIT_OUTLINED, on_click=lambda e: edit(key)),
+            ft.PopupMenuItem("Поделиться файлом", icon=ft.Icons.IOS_SHARE, on_click=lambda e: self.app._bg(self.share(item))),
+            ft.PopupMenuItem("Удалить", icon=ft.Icons.DELETE_OUTLINE, on_click=lambda e: self.remove(key, item))])
+
+    def screen(self, d, pal, W=160, H=96):
+        """Крошечный экран: как всё расставлено в этом оформлении."""
+        q, rad = looks.palette(pal, self.app.is_dark, d), d["radius"]
 
         def box(x, y, w, h, c, r=2):
             return cv.Rect(x, y, w, h, border_radius=r, paint=ft.Paint(color=c, style=ft.PaintingStyle.FILL))
         sh = [box(0, 0, W, H, q["ground"], 0)]
-        if key == "workshop":
-            for i, (x, y) in enumerate(((8, 14), (82, 14), (8, 55), (82, 55))):
-                sh += [box(x, y, 66, 34, q["edge"]), box(x + 1, y + 1, 64, 32, q["card"] if i else q["ready"])]
-                sh += [box(x + 7, y + 25 - 5 * n, 18, 3, (q["line"] if i else "#FFFFFF") if n < 3 else q["ghost"], 1.5) for n in range(4)]
-                sh += [box(x + 34, y + 7, 16, 3, q["text"] if i else "#FFFFFF"), box(x + 34, y + 17, 22, 9, q["text"] if i else "#FFFFFF", 1)]
-        elif key == "console":
-            sh += [box(108, 10, 48, 86, q["card"], 0), box(0, 9, W, 1, q["text"], 0)]
+        if d["background"] == "hotend":
+            sh += T.background(q, W, H)
+        elif d["background"] == "grid":
+            sh += [box(x, 0, 1, H, q["grid"], 0) for x in range(10, W, 12)] + [box(0, y, W, 1, q["grid"], 0) for y in range(10, H, 12)]
+        elif d["background"] == "dots":
+            sh += [box(x, y, 2, 2, q["grid"], 1) for x in range(6, W, 9) for y in range(6, H, 9)]
+        card = T.alpha(q["card"], q["card_alpha"])
+        if d["layout"] == "cards":
+            r = rad * 0.35
+            for i, (x, y) in enumerate(((8, 14), (83, 14), (8, 55), (83, 55))):
+                ink = q["text"] if i else "#FFFFFF"
+                if i:
+                    sh.append(cv.Rect(x, y, 69, 34, border_radius=r, paint=ft.Paint(color=q["edge"], stroke_width=max(0.6, d["border"] * 0.6), style=ft.PaintingStyle.STROKE)))
+                sh.append(box(x, y, 69, 34, card if i else q["ready"], r))
+                sh += [box(x + 8, y + 25 - 5 * n, 18, 3, (q["line"] if i else "#FFFFFF") if n < 3 else q["ghost"], 1.5) for n in range(4)]
+                sh += [box(x + 36, y + 7, 16, 3, ink), box(x + 36, y + 17, 22, 9, ink, 1)]
+        elif d["layout"] == "rows":
+            sh += [box(108, 10, 52, 86, card, 0), box(0, 9, W, 1, q["text"], 0)]
             for n, k in enumerate((1.0, 0.7, 0.4, 0.85, 0.2)):
                 y = 17 + n * 15
-                sh += [box(7, y, 20, 3, q["text"]), box(34, y - 1, 16, 5, ("#B3261E", "#17703A")[n] if n < 2 else q["track"]),
+                sh += [box(7, y, 20, 3, q["text"]), box(34, y - 1, 16, 5, ("#B3261E", "#17703A")[n] if n < 2 else q["track"], min(2.5, rad / 3)),
                        box(58, y, 42, 2, q["ghost"]), box(58, y - 1, 42 * k, 4, q["line"]), box(7, y + 8, 93, 1, q["grid"], 0)]
-            sh += [box(115, 17, 24, 4, q["text"]), box(115, 27, 34, 26, q["ground"])] + [box(124, 48 - 4 * n, 16, 2.6, q["line"], 1) for n in range(4)]
-            sh += [box(115, 76, 34, 8, T.GREEN)]
+            sh += [box(115, 17, 24, 4, q["text"]), box(115, 27, 38, 26, q["ground"], rad * 0.3)] + [box(126, 48 - 4 * n, 16, 2.6, q["line"], 1) for n in range(4)]
+            sh += [box(115, 76, 38, 8, T.GREEN, min(4, rad * 0.3))]
         else:
-            sh += T.background(q, W, H)
-            for i, x in enumerate((8, 44, 80, 116)):
-                w = 32
-                sh.append(box(x, 14, w, 74, q["ready"] if i == 0 else T.alpha(q["card"], 0.9), 5))
+            for i, x in enumerate((8, 45, 82, 119)):
                 ink = "#FFFFFF" if i == 0 else q["text"]
+                sh.append(box(x, 14, 33, 74, q["ready"] if i == 0 else T.alpha(q["card"], max(0.55, q["card_alpha"])), rad * 0.3))
                 sh += [box(x + 6, 20, 14, 3, ink), box(x + 6, 70, 18, 9, ink, 1)]
                 sh += [box(x + 8, 60 - 5 * n, 16, 3, ("#FFFFFF" if i == 0 else q["line"]) if n < 5 - i or i == 0 else q["ghost"], 1.5) for n in range(6)]
-        return ft.Container(ft.Column([ft.Container(cv.Canvas(sh, width=W, height=H), border_radius=4, clip_behavior=ft.ClipBehavior.HARD_EDGE),
-                                       ft.Row([ft.Text(name, size=13, no_wrap=True, font_family=p["font_b"] if on else p["font"], color=p["text"], expand=True),
-                                               ft.Icon(ft.Icons.CHECK_ROUNDED, size=18, color=p["ok"], visible=on)], width=W, height=24)], spacing=4),
+        return ft.Container(cv.Canvas(sh, width=W, height=H), width=W, height=H, border_radius=4, clip_behavior=ft.ClipBehavior.HARD_EDGE)
+
+    def look_tile(self, key, d, mine=False):
+        st, p, on = self.app.cfg.settings, self.app.pal, key == self.app.cfg.settings.look
+        pal = looks.get(looks.BASE[d["layout"]], st.palettes.get(key, "main"))
+        foot = [ft.Text(d["name"], size=13, no_wrap=True, overflow=ft.TextOverflow.ELLIPSIS, font_family=p["font_b"] if on else p["font"],
+                        color=p["text"], expand=True, tooltip=f"Автор: {d['author']}" if d.get("author") else None)]
+        if mine:
+            foot.append(self.menu(self.edit_look, d, key))
+        elif on:
+            foot.append(ft.Icon(ft.Icons.CHECK_ROUNDED, size=18, color=p["ok"]))
+        return ft.Container(ft.Column([self.screen(d, pal), ft.Row(foot, width=160, height=24, spacing=2)], spacing=4),
                             padding=5, border_radius=6, ink=True, on_click=lambda e: self.set(look=key),
                             border=ft.Border.all(2, p["ok"] if on else "#00000000"))
 
@@ -105,24 +146,20 @@ class LookView:
 
     def tile(self, key, t, cur, mine=False):
         """Плитка: маленькая карточка в цветах палитры."""
-        p, q = self.app.pal, looks.palette(t, self.app.is_dark)
+        p, q = self.app.pal, looks.palette(t, self.app.is_dark, looks.get_look(self.app.cfg.settings.look))
         c = q
         r = min(10, q["radius"])
         bars = ft.Column([ft.Container(width=w, height=4, border_radius=2, bgcolor=col) for w, col in
                           ((16, c["ghost"]), (24, c["ghost"]), (30, c["line"]), (30, c["line"]), (24, c["line"]))],
                          spacing=2, tight=True, horizontal_alignment=ft.CrossAxisAlignment.CENTER)
-        mini = ft.Container(ft.Row([bars, ft.Text("61%", size=22 if t["look"] == "workshop" else 16, font_family=q["font_num"], color=c["text"])], spacing=8,
+        mini = ft.Container(ft.Row([bars, ft.Text("61%", size=22 if q["digit"] < 0.5 else 16, font_family=q["font_num"], color=c["text"])], spacing=8,
                                    alignment=ft.MainAxisAlignment.CENTER),
                             bgcolor=T.alpha(c["card"], q["card_alpha"]), border=ft.Border.all(1, c["edge"]), border_radius=r, height=52)
         name = ft.Text(t["name"], size=13, font_family=p["font_b"] if key == cur else p["font"], color=p["text"], no_wrap=True,
                        overflow=ft.TextOverflow.ELLIPSIS, expand=True, tooltip=f"Автор: {t['author']}" if t.get("author") else None)
         foot = [name]
         if mine:
-            foot.append(ft.PopupMenuButton(icon=ft.Icons.MORE_VERT, icon_size=18, icon_color=p["muted"], width=28, height=28, padding=0,
-                                           tooltip="Изменить, поделиться, удалить", items=[
-                ft.PopupMenuItem("Изменить", icon=ft.Icons.EDIT_OUTLINED, on_click=lambda e: self.edit(key)),
-                ft.PopupMenuItem("Поделиться файлом", icon=ft.Icons.IOS_SHARE, on_click=lambda e: self.app._bg(self.share(t))),
-                ft.PopupMenuItem("Удалить", icon=ft.Icons.DELETE_OUTLINE, on_click=lambda e: self.remove(key, t))]))
+            foot.append(self.menu(self.edit, t, key))
         elif key == cur:
             foot.append(ft.Icon(ft.Icons.CHECK_ROUNDED, size=18, color=p["ok"]))
         return ft.Container(ft.Column([ft.Container(mini, bgcolor=c["ground"], padding=7, border_radius=4),
@@ -135,47 +172,137 @@ class LookView:
         st.palettes[st.look] = key
         self.apply()
 
-    def remove(self, key, t):
+    def remove(self, key, item):
+        kind = looks.kind_of(item)
+
         def yes(_):
-            looks.delete(key)
+            looks.delete(kind, key)
             self.app.close()
-            if self.app.cfg.settings.palettes.get(t["look"]) == key:
-                self.choose("main")
+            st = self.app.cfg.settings
+            if kind == "looks":
+                st.palettes.pop(key, None)
+                if st.look == key:
+                    st.look = "workshop"
             else:
-                self.fill()
-                self.page.update()
-        self.page.show_dialog(self.app._dialog("Удалить палитру?", ft.Text(f"«{t['name']}» исчезнет с этого компьютера. Вернуть её можно будет только из файла.", width=360),
-                                               [ft.TextButton("Отмена", on_click=lambda e: self.app.close()), ft.FilledButton("Удалить", on_click=yes)]))
+                st.palettes = {k: v for k, v in st.palettes.items() if v != key}
+            self.apply()
+        self.page.show_dialog(self.app._dialog("Удалить оформление?" if kind == "looks" else "Удалить палитру?", ft.Text(
+            f"«{item['name']}» исчезнет с этого компьютера. Вернуть можно будет только из файла.", width=360),
+            [ft.TextButton("Отмена", on_click=lambda e: self.app.close()), ft.FilledButton("Удалить", on_click=yes)]))
 
     async def load(self):
-        files = await self.app.file_picker.pick_files(dialog_title="Выберите файл палитры", allowed_extensions=["json"])
-        if not files:
-            return
-        try:
-            pal = looks.read(files[0].path)
-            key = looks.save(pal)
-        except (ValueError, OSError) as e:
-            self.app.toast(f"Палитра не загружена: {e}")
-            return
-        self.app.cfg.settings.look = pal["look"]
-        self.choose(key)
+        """Файл сам говорит, что в нём: оформление или палитра. Каким плюсиком открыли, неважно."""
+        files = await self.app.file_picker.pick_files(dialog_title="Выберите файл оформления или палитры", allowed_extensions=["json"])
+        if files:
+            self.add_file(files[0].path)
 
-    async def share(self, t):
-        path = await self.app.file_picker.save_file(dialog_title="Куда сохранить палитру", file_name=f"{t['name']}.json")
+    def add_file(self, path):
+        try:
+            item = looks.read(path)
+            key = looks.save(item)
+        except (ValueError, OSError) as e:
+            self.app.toast(f"Файл не добавлен: {e}")
+            return
+        st = self.app.cfg.settings
+        if looks.kind_of(item) == "looks":
+            self.set(look=key)
+            self.app.toast(f"Добавлено оформление «{item['name']}»")
+            return
+        if looks.BASE[looks.get_look(st.look)["layout"]] != item["look"]:
+            st.look = item["look"]                  # палитра сделана для другой расстановки: показываем её там
+        self.choose(key)
+        self.app.toast(f"Добавлена палитра «{item['name']}» для оформления «{looks.get_look(st.look)['name']}»")
+
+    async def share(self, item):
+        path = await self.app.file_picker.save_file(dialog_title="Куда сохранить файл", file_name=f"{item['name']}.json")
         if not path:
             return
         path = path if path.lower().endswith(".json") else path + ".json"
         try:
-            import json
-            Path(path).write_text(json.dumps(looks.to_file(t), ensure_ascii=False, indent=2), encoding="utf-8")
-            self.app.toast(f"Палитра сохранена: {path}. Отправьте этот файл кому угодно")
+            Path(path).write_text(json.dumps(looks.to_file(item), ensure_ascii=False, indent=2), encoding="utf-8")
+            self.app.toast(f"Сохранено: {path}. Отправьте этот файл кому угодно")
         except OSError as e:
             self.app.toast(f"Не получилось сохранить: {e}")
+
+    # ---------- своё оформление ----------
+    def edit_look(self, key=""):
+        st, p = self.app.cfg.settings, self.app.pal
+        src = looks.get_look(key or st.look)
+        d = dict(src, name=src["name"] if key else "Моё оформление", author=src.get("author", ""))
+        stage = ft.Container(width=430, height=330, border_radius=6, clip_behavior=ft.ClipBehavior.HARD_EDGE)
+        mini = ft.Container()
+        name = ft.TextField(label="Название", value=d["name"], max_length=40, width=210, dense=True)
+        author = ft.TextField(label="Автор", value=d["author"], hint_text="можно не писать", max_length=40, width=210, dense=True)
+        hint = ft.Text(size=13, color=p["muted"])
+
+        def pal():
+            return looks.get(looks.BASE[d["layout"]], st.palettes.get(key or st.look, "main"))
+
+        def show(update=True):
+            self.render(stage, looks.palette(pal(), self.app.is_dark, d))
+            mini.content = self.screen(d, pal())
+            hint.value = looks.LAYOUTS[d["layout"]][1]
+            if update:
+                self.page.update()
+
+        def pick(field, values):
+            def on(e):
+                d[field] = list(e.control.selected)[0]
+                show()
+            return ft.SegmentedButton(selected=[d[field]], show_selected_icon=False, on_change=on, segments=[
+                ft.Segment(value=k, label=ft.Text(v if isinstance(v, str) else v[0], size=13, no_wrap=True)) for k, v in values.items()])
+
+        def slider(field, unit, note):
+            lo, hi, title = looks.NUMBERS[field]
+            val = ft.Text(f"{d[field]}{unit}", size=14, font_family=p["font_b"], color=p["text"], width=44)
+
+            def on(e):
+                d[field] = round(e.control.value)
+                val.value = f"{d[field]}{unit}"
+                show()
+            return ft.Column([part(title, note), ft.Row([ft.Slider(min=lo, max=hi, value=d[field], expand=True, height=28, on_change=on), val], spacing=4)], spacing=0)
+
+        def part(title, note):
+            return ft.Column([ft.Text(title, size=14, font_family=p["font_b"], color=p["text"]), ft.Text(note, size=12, color=p["muted"])], spacing=0)
+
+        def save(_):
+            d["name"], d["author"] = (name.value or "").strip() or "Моё оформление", (author.value or "").strip()
+            try:
+                new = looks.save(looks.check(looks.to_file(d)), key)
+            except (ValueError, OSError) as ex:
+                log.warning("Оформление не сохранено: %s", ex)
+                self.app.toast(f"Не получилось сохранить: {ex}")
+                return
+            if not key and looks.get_look(st.look)["layout"] == d["layout"] and st.look in st.palettes:
+                st.palettes[new] = st.palettes[st.look]                 # цвета остаются те же, что на примере
+            self.app.close()
+            self.set(look=new)
+            self.app.toast(f"Оформление «{d['name']}» сохранено и включено")
+
+        left = ft.Column([stage, ft.Row([mini, ft.Column([ft.Text("Так расставится главный экран", size=14, font_family=p["font_b"], color=p["text"]), hint],
+                                                          spacing=2, expand=True)], spacing=12, width=430),
+                          ft.Row([name, author], spacing=10)], spacing=12, width=430)
+        right = ft.Column([
+            part("Расстановка", "Как стоят принтеры на главном экране"), pick("layout", looks.LAYOUTS),
+            part("Фон", "Рисунок позади карточек. Его цвет задаёт палитра"), pick("background", looks.BACKGROUNDS),
+            part("Шрифт", "Меняется во всей программе, вместе с окнами"), pick("font", looks.FONT_SETS),
+            slider("radius", "", "Углы карточек, окон и кнопок"),
+            slider("glass", "%", "Насколько фон виден сквозь карточки. Больше 0: матовое стекло"),
+            slider("border", "", "Толщина контура карточек"),
+            ft.Text("Цвета выбираются отдельно: у палитр в настройках свой плюсик.", size=13, color=p["muted"])], spacing=9, width=410)
+        show(update=False)
+        self.page.show_dialog(self.app._dialog("Своё оформление", self.two(left, right),
+                                               [ft.TextButton("Отмена", on_click=lambda e: self.app.close()), ft.FilledButton("Сохранить и включить", on_click=save)]))
+
+    def two(self, left, right):
+        return ft.Column([ft.Row([left, right], spacing=24, wrap=True, run_spacing=16, vertical_alignment=ft.CrossAxisAlignment.START)],
+                         width=min(870, self.app.win[0] - 90), height=min(640, self.app.win[1] - 190), scroll=ft.ScrollMode.AUTO)
 
     # ---------- своя палитра ----------
     def edit(self, key=""):
         st = self.app.cfg.settings
-        src = looks.get(st.look, key or st.palettes.get(st.look, "main"))
+        self.d = looks.get_look(st.look)
+        src = looks.get(looks.BASE[self.d["layout"]], key or st.palettes.get(st.look, "main"))
         self.key = key
         self.t = {"name": src["name"] if key else "Моя палитра", "author": src.get("author", ""), "look": src["look"],
                   "colors": {m: dict(c) for m, c in src["colors"].items()}}
@@ -201,10 +328,7 @@ class LookView:
             *[r["box"] for r in self.rows.values()],
             ft.Text("Не меняется никогда: красный — беда, оранжевый — нагрев, зелёная карточка — можно снимать.",
                     size=13, color=p["muted"])], spacing=4, width=400)
-        self.page.show_dialog(self.app._dialog(f"Своя палитра для оформления «{looks.LOOKS[self.t['look']]}»", ft.Column([ft.Row([left, right], spacing=24, wrap=True, run_spacing=16,
-                                                                            vertical_alignment=ft.CrossAxisAlignment.START)],
-                                                                     width=min(860, self.app.win[0] - 90), height=min(640, self.app.win[1] - 190),
-                                                                     scroll=ft.ScrollMode.AUTO),
+        self.page.show_dialog(self.app._dialog(f"Своя палитра для оформления «{self.d['name']}»", self.two(left, right),
                                                [ft.TextButton("Отмена", on_click=lambda e: self.app.close()),
                                                 ft.FilledButton("Сохранить и включить", on_click=self.save)]))
         self.select(self.sel)
@@ -222,9 +346,23 @@ class LookView:
 
     def preview(self, blink=None, update=True):
         """Пример карточки. blink — ключ цвета, место которого надо подсветить."""
-        p = looks.palette(self.t, self.m == "dark")
+        p = looks.palette(self.t, self.m == "dark", self.d)
         if blink:                       # производные цвета не трогаем: загореться должно только само место
             p[blink] = BLINK
+        self.render(self.stage, p, blink)
+        c = self.c
+        faults = [n for k, n in (("text", "главный текст"), ("muted", "тихий текст")) if looks.contrast(c[k], c["card"]) < 4.5]
+        self.warn.visible, self.warn.value = bool(faults), f"Плохо читается на карточке: {', '.join(faults)}. Сделайте светлее или темнее"
+        if update:
+            try:
+                self.stage.update()
+                self.warn.update()
+            except Exception:
+                pass
+
+    @staticmethod
+    def render(stage, p, blink=None):
+        """Пример: карточка (или строки с панелью) в палитре p."""
         now = time.time()
 
         def demo(kind, name, view, w, h, **state):
@@ -236,7 +374,7 @@ class LookView:
             card.draw(now)
             return card
         printing = dict(progress=0.61, layer=61, total_layers=100)
-        if p["style"] == "console":
+        if p["layout"] == "rows":
             row = demo(ConsoleRow, "K1 Max", "print", 430, 84, **printing)
             row.selected = True
             row.paint()
@@ -244,28 +382,18 @@ class LookView:
             art.state, art.view, art.t0 = row.state, "print", now - 2
             art.set_size(180, 150)
             art.draw(now)
-            side = ft.Container(ft.Row([ft.Container(art.root, bgcolor=p["ground"], border_radius=3),
+            side = ft.Container(ft.Row([ft.Container(art.root, bgcolor=p["ground"], border_radius=min(20, p["radius"])),
                                         ft.Column([ft.Text("61%", size=44, font_family=p["font_num"], color=p["text"]), ft.Text("Панель справа", size=14, color=p["muted"])], spacing=0)],
-                                       spacing=16), bgcolor=p["card"], padding=12, width=430)
+                                       spacing=16), bgcolor=T.alpha(p["card"], p["card_alpha"]), padding=12, width=430)
             pic = ft.Column([row.root, demo(ConsoleRow, "Ender", "pause", 430, 62, progress=0.3).root, side], spacing=0)
         else:
-            glass = p["style"] == "glass"
+            glass = p["layout"] == "tall"
             card = demo(GlassCard, "K1 Max", "print", 250, 312, **printing) if glass else demo(PrinterCard, "K1 Max", "print", 390, 270, **printing)
             if blink == "edge":
                 card.root.border = ft.Border.all(4, BLINK)              # тонкую рамку иначе не заметить
-            pic = ft.Container(card.root, left=90 if glass else 20, top=9 if glass else 30, ignore_interactions=True)
-        self.stage.bgcolor = p["ground"]
-        self.stage.content = ft.Container(pic, ignore_interactions=True) if p["style"] == "console" else \
-            ft.Stack([cv.Canvas(T.background(p, 430, 330), width=430, height=330), pic])
-        c = self.c
-        faults = [n for k, n in (("text", "главный текст"), ("muted", "тихий текст")) if looks.contrast(c[k], c["card"]) < 4.5]
-        self.warn.visible, self.warn.value = bool(faults), f"Плохо читается на карточке: {', '.join(faults)}. Сделайте светлее или темнее"
-        if update:
-            try:
-                self.stage.update()
-                self.warn.update()
-            except Exception:
-                pass
+            pic = ft.Container(card.root, padding=ft.Padding(90, 9, 0, 0) if glass else ft.Padding(20, 30, 0, 0))
+        stage.bgcolor = p["ground"]
+        stage.content = ft.Stack([cv.Canvas(T.background(p, 430, 330), width=430, height=330), ft.Container(pic, ignore_interactions=True)])
 
     def select(self, key):
         self.sel = key
