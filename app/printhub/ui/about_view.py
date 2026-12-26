@@ -18,6 +18,8 @@ from ..paths import data_dir, is_portable, real
 from . import theme as T
 from .logo import logo
 from .ember_vault import Vault
+from .ember_words import INSIDE
+from .helper import Helper
 from .look_view import LookView
 from .mascot import MOODS
 
@@ -43,8 +45,39 @@ class AboutView:
         dlg = self.app._dialog("О приложении", content, [])
         dlg.title.expand = True
         dlg.title = ft.Row([dlg.title, ft.IconButton(ft.Icons.CLOSE_ROUNDED, icon_color=p["muted"], tooltip="Закрыть", on_click=lambda e: self.app.close())], width=self.width)
+        # помощник живёт под разделами, если окну хватает высоты
+        self.helper = None
+        self.app.guest = None
+        if not self.narrow and height >= 460 and self.app._mascot(10, p["pill"]):
+            self.helper = Helper(self.app, 200, p["glass_solid"])
+            self.app.guest = self.helper.pet
+            self.helper.face.on_click, self.helper.face.on_long_press = self.poke, self.secret
+            self.nav.height = height
+            content.controls[0] = self.nav
+            dlg.content = ft.GestureDetector(content, hover_interval=60, on_hover=lambda e: self.helper.look(e.local_position.x - 92, e.local_position.y - (height - 95)))
+        self.taps = 0
         self.fill()
         self.page.show_dialog(dlg)
+        if self.helper:
+            self.helper.start(self.now)
+
+    def poke(self, _=None):
+        """Нажали на маскота."""
+        self.taps += 1
+        if self.app.door.here and self.taps == 18:
+            self.page.run_task(self.app.door.confess)
+            if self.helper:
+                self.helper.say(text=INSIDE)
+            return
+        if self.helper:
+            self.helper.poke()
+        elif self.app.guest:
+            pet = self.app.guest
+            pet.mood = list(MOODS)[(list(MOODS).index(pet.mood) + 1) % len(MOODS)]
+
+    def secret(self, _=None):
+        if self.app.door.here:
+            Vault(self.app).open()
 
     def go(self, section):
         self.now = section
@@ -52,15 +85,20 @@ class AboutView:
         self.page.update()
         self.fill()
         self.page.update()
+        if self.helper:
+            self.helper.say(section)
 
     def fill(self):
         p = self.p
-        self.app.guest = None
+        if not self.helper:
+            self.app.guest = None
         self.nav.controls = [ft.Container(
             ft.Row([ft.Icon(icon, size=20, color="#FFFFFF" if k == self.now else p["muted"]),
                     ft.Text(name, size=14, color="#FFFFFF" if k == self.now else p["text"], font_family=p["font_b"] if k == self.now else p["font"], no_wrap=True)], spacing=10, tight=self.narrow),
             padding=ft.Padding(12, 10, 12, 10), border_radius=min(10, p["radius"]), bgcolor=T.GREEN if k == self.now else None, ink=True, on_click=lambda e, k=k: self.go(k))
             for k, (name, icon) in SECTIONS.items()]
+        if self.helper:
+            self.nav.controls += [ft.Container(expand=True), self.helper.root]
         self.body.controls = getattr(self, self.now)()
 
     # ---------- кирпичики ----------
@@ -114,17 +152,12 @@ class AboutView:
                 state.value = "Готовых сборок на GitHub пока нет. Обновляйтесь файлом update_printhub.bat." if "404" in str(ex) else f"Не удалось проверить: {ex}"
             self.page.update()
 
-        pet = app.guest = app._mascot(210, p["pill"], "happy")
-        taps = {"n": 0}
-
-        def next_mood(_):
-            taps["n"] += 1
-            if app.door.here and taps["n"] == 18:
-                self.page.run_task(app.door.confess)
-            pet.mood = list(MOODS)[(list(MOODS).index(pet.mood) + 1) % len(MOODS)]
+        pet = None
+        if not self.helper:                                    # окно маленькое: маскот по-старому, рядом с логотипом
+            pet = app.guest = app._mascot(210, p["pill"], "happy")
         words = ft.Column([logo(p, p["pill"], 64), ft.Text(f"Версия {VERSION}" + (" · портативная" if is_portable() else ""), size=20, color=p["text"], font_family=p["font_b"]),
                            self.t("Одно окно для всех 3D-принтеров в локальной сети. Без облака и без замены прошивки.")], spacing=12, expand=True, alignment=ft.MainAxisAlignment.CENTER)
-        hero = ft.Container(ft.Row([words] + ([ft.Container(pet.root, on_click=next_mood, on_long_press=(lambda e: Vault(app).open()) if app.door.here else None, tooltip=pet.name)] if pet else []), spacing=16), padding=20, bgcolor=p["pill"],
+        hero = ft.Container(ft.Row([words] + ([ft.Container(pet.root, on_click=self.poke, on_long_press=self.secret, tooltip=pet.name)] if pet else []), spacing=16), padding=20, bgcolor=p["pill"],
                             border_radius=min(18, p["radius"] + 6))
         return [hero,
                 ft.Row([ft.FilledButton("Проверить обновления", icon=ft.Icons.SYSTEM_UPDATE, on_click=check),

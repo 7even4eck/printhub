@@ -217,7 +217,7 @@ def draw(pen, mood, f, full=False):
     hot = "#8A918D" if sleep else ("#FFF3C4" if angry else ("#FF7A3D" if int(t * 2) % 2 else "#FF9450"))
     breath = 1.5 * math.sin(t * 1.6)
     b = Brush(pen, 190, 142, 0.345) if full else Brush(pen, 176, 184, 0.45)
-    tilt = -0.06 + 0.012 * math.sin(t * 0.9)
+    tilt = -0.06 + 0.012 * math.sin(t * 0.9) + (0.05 * pen.gaze[0] if pen.gaze else 0)
     y = 176 + breath
 
     def two(P):
@@ -356,6 +356,8 @@ def draw(pen, mood, f, full=False):
         b.line(FACE[1:10], 2.2, LINE)
     wink = happy and 1.2 < t % 5 < 2.6
     look = (2 + 4 * math.sin(t * 0.55), 0.8 * math.sin(t * 0.4))
+    if pen.gaze:                                                                  # следит за мышкой
+        look = (10 * pen.gaze[0], 4.5 * pen.gaze[1])
     if has["mask"]:
         b.shape([(0, 34), (-24, 42), (-60, 42), (-94, 18), (-122, -50), (-88, -34), (-52, -26), (-20, -18), (0, -6), (20, -18), (52, -26), (88, -34), (122, -50), (94, 18), (60, 42), (24, 42)],
                 ((-100, -30), (100, 40), ("#4A4C58", latex, "#1B1B22", latex, "#2A2A33")))
@@ -381,6 +383,9 @@ def draw(pen, mood, f, full=False):
     if not small:
         b.line(lips([(-26, 83), (-10, 85), (4, 85), (20, 83), (35, 75)]), 2, "#6E1A2E")
         b.line(lips([(-2, 92), (8, 92)]), 3, "#D9FFB3BE")
+        if pen.beat > 0:                                                           # говорит
+            b.shape(lips([(-15, 84), (3, 82), (22, 81), (14, 86 + 5 * pen.beat), (3, 88 + 5 * pen.beat), (-9, 87 + 4 * pen.beat)]), "#4A0F1E")
+            b.line(lips([(-9, 85), (3, 84), (17, 83)]), 2.6, "#FFFFFF")
         b.dot(36, 74, 2.4, "#6E3A2E")                                             # родинка
 
     # волосы гладко собраны вверх, к катушке

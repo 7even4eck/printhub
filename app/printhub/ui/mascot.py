@@ -75,6 +75,7 @@ class Pen:
 
     def __init__(self, k, body, back, small):
         self.k, self.small, self.shapes = k, small, []
+        self.gaze, self.beat = None, -1
         self.body, self.dark, self.light = body, mix(body, "#000000", 0.24), mix(body, "#FFFFFF", 0.3)
         self.white = CREAM if contrast(CREAM, back) > 1.6 else mix(back, "#000000", 0.62)      # на светлом фоне белое не видно
         self.table = mix(back, self.white, 0.3)
@@ -126,10 +127,12 @@ class Pen:
             if rim:
                 self.dot(x, y, (20 if big else 18) * k, rim)
             self.dot(x, y, (17 if big else 15) * k, "#FFFFFF")
-            shift = (3 if f % 2 else -3) * k if big else 2 * k
+            gx, gy = self.gaze or (0.4, 0.2)
+            shift = (3 if f % 2 else -3) * k if big else 5 * gx * k
+            y += 0 if big else 4 * gy * k - k
             self.dot(x + shift, y + k, (6 if big else 11) * k, INK)
             if not big:
-                self.dot(x + 6 * k, y - 4 * k, 3.6 * k, "#FFFFFF")
+                self.dot(x + shift + 4 * k, y - 4 * k, 3.6 * k, "#FFFFFF")
 
     def nozzle(self, x, y, color=HOT, up=False, k=1.0):
         d = -1 if up else 1
@@ -176,6 +179,8 @@ def sloyonik(pen, mood, f):
     pen.eye(203, 112, mood, f)
     if not pen.small:
         pen.dot(212, 146, 9, HOT)
+    if pen.beat > 0 and not pen.small:                           # рот под хоботом
+        pen.bar(206, 172, 22, 5 + 4 * pen.beat, INK, 5)
     x, y = trunk[3]
     if mood == "happy":
         pen.nozzle(x, y - 8, SUN, up=True)
@@ -209,6 +214,8 @@ def hotik(pen, mood, f):
     y = 198 + low
     if mood == "oops":
         pen.ring(200, y + 6, 8, 5, INK)
+    elif pen.beat > 0:
+        pen.bar(186, y - 4, 28, 9 + 6 * pen.beat, INK, 7)
     elif mood != "sleep":
         pen.curve((182, y - 2), [((200, y + (28 if mood == "happy" else 16)), (218, y - 2))], 6, INK)
     pen.poly([(154, 236 + low), (246, 236 + low), (217, 290 + low), (183, 290 + low)], {"happy": SUN, "sleep": "#8A918D"}.get(mood, HOT))
@@ -249,6 +256,8 @@ def katushka(pen, mood, f):
         pen.eye(356, 90, mood, f, 1, pen.light if mood != "happy" else pen.white)
         if mood == "oops":
             pen.ring(336, 180, 6, 4, INK)
+        elif pen.beat > 0:
+            pen.bar(328, 178, 16, 5 + 4 * pen.beat, INK, 5)
         else:
             pen.curve((322, 178), [((336, 192), (348, 176))], 5, INK)
         if not pen.small:
@@ -290,6 +299,7 @@ class Mascot:
                 continue
             break
         self.body = body
+        self.gaze, self.talking = None, False         # куда смотрит (-1…1) и говорит ли сейчас
         self.full = full and who == SECRET
         self.high = (ember.TALL if self.full else H) * self.k
         self.root = cv.Canvas([], width=width, height=self.high)
@@ -300,11 +310,13 @@ class Mascot:
         """Перерисовать, если кадр сменился."""
         fps = min(self.fps, 3) if self.small else self.fps          # крошечному рисунку плавность не нужна, а процессор бережём
         f = int(int(now * fps) * self.fps / fps) % 3600 if self.animated else 5
-        if (f, self.mood) == self.shown:
+        gaze = self.gaze and tuple(round(v * 5) / 5 for v in self.gaze)
+        beat = int(now * 9) % 3 if self.talking else -1
+        if (f, self.mood, gaze, beat) == self.shown:
             return False
-        self.shown = (f, self.mood)
+        self.shown = (f, self.mood, gaze, beat)
         pen = Pen(self.k, self.body, self.back, self.small)
-        pen.p = self.p
+        pen.p, pen.gaze, pen.beat = self.p, gaze, beat
         if self.who != SECRET:
             pen.floor()
         if self.full:
