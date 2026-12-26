@@ -25,6 +25,7 @@ from .. import manual
 from ..logs import export_logs
 from ..netinfo import mac_for
 from ..notify import system_notify
+from .. import taskbar
 from ..paths import data_dir, is_portable, assets_dir
 from . import theme as T
 from .camera_view import CameraView, make_player
@@ -120,11 +121,24 @@ class PrintHubApp:
         page.padding = 0
         page.window.width, page.window.height = 1240, 860
         page.window.min_width, page.window.min_height = 440, 600
-        page.window.icon = str(assets_dir() / "icon.ico")
+        self.set_icon(update=False)
         page.fonts = T.FONTS
         page.on_resize = lambda e: self.relayout(e.width, e.height)
-        page.on_platform_brightness_change = lambda e: self.restyle()
+        page.on_platform_brightness_change = lambda e: (self.set_icon(update=False), self.restyle())
         self.restyle(first=True)
+
+    def set_icon(self, update=True):
+        """Значок на панели задач: подложка под цвет панели, галочка «можно снимать» или знак ошибки."""
+        dark = taskbar.taskbar_dark(self.page.platform_brightness == ft.Brightness.DARK)
+        path = taskbar.icon_path(dark, taskbar.state_of(s.view for s in self.slots))
+        if path == getattr(self, "_icon", None):
+            return
+        self._icon = self.page.window.icon = path
+        if update:
+            try:
+                self.page.update()
+            except Exception as e:
+                log.warning("Значок не сменился: %s", e)
 
     def restyle(self, first=False):
         self._pal_key = None                        # файл своей палитры мог измениться
@@ -354,7 +368,8 @@ class PrintHubApp:
             self.toast("Перетащите карточку на место другой, порядок запомнится")
 
     def resort(self):
-        """Состояния изменились: обновить строку вверху и порядок, но не дёргать карточки под курсором."""
+        """Состояния изменились: обновить значок, строку вверху и порядок, но не дёргать карточки под курсором."""
+        self.set_icon()
         items = self._items()
         ids = [id(i[3]) for i in order(items, self.cfg.settings.sort) if i[3].card]
         if ids != getattr(self, "shown", None) and not (
