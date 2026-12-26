@@ -44,20 +44,42 @@ def tile(n: int, width: float, height: float) -> list[tuple[int, int]]:
     return out
 
 
-RANK = {"error": 0, "ready": 1, "pause": 2, "offline": 6, "idle": 5, "cool": 3, "done": 3}
+HEAD = 30              # высота заголовка группы
 
 
-def order(items, how: str):
-    """items — [(view, осталось секунд, имя, объект)]. Порядок «own» — как сохранено в настройках."""
-    if how == "name":
-        return sorted(items, key=lambda i: i[2].lower())
-    if how == "time":
-        busy = ("print", "pause", "heat", "stopping")
-        return sorted(items, key=lambda i: (0 if i[0] in ("ready", "done", "cool") else 1 if i[0] in busy else 2,
-                                            i[1] or 10 ** 9))
-    if how == "need":
-        return sorted(items, key=lambda i: (RANK.get(i[0], 4), i[1] or 10 ** 9))
-    return list(items)
+def side_by_side(sizes: list[int], width: float, height: float):
+    """Высокие карточки: группы рядом в один ряд, каждая под своим заголовком. None — не помещаются."""
+    n = sum(sizes)
+    w = (width - GAP * (n - 1)) / n
+    return (int(w), int(max(430, min(MAX_H, height - HEAD - GAP)))) if w >= 270 else None
+
+
+def grouped(sizes: list[int], width: float, height: float, tall=False) -> list[tuple[int, int]]:
+    """Размеры карточек, разложенных по группам (sizes — сколько принтеров в каждой). У каждой группы свои ряды."""
+    if len(sizes) == 1:
+        return (columns if tall else tile)(sizes[0], width, height - (HEAD + GAP))
+    width = max(280, width)
+    min_w, min_h = (270, 430) if tall else (MIN_W, MIN_H)
+    height -= len(sizes) * (HEAD + GAP)
+    best = None
+    for cols in range(1, max(sizes) + 1):
+        w = (width - GAP * (cols - 1)) / cols
+        if cols > 1 and w < min_w:
+            break
+        rows = sum(-(-n // cols) for n in sizes)
+        raw = (height - GAP * (rows - 1)) / rows
+        h = max(min_h, min(MAX_H, raw))
+        score = (1, cols if tall else min(w / 1.7, h)) if raw >= min_h else (0, cols)
+        if best is None or score > best[0]:
+            best = (score, cols, h)
+    _, cols, h = best
+    out = []
+    for n in sizes:
+        rows = -(-n // cols)
+        c = -(-n // rows)
+        for k in [n - c * (rows - 1)] + [c] * (rows - 1):
+            out += [(int((width - GAP * (k - 1)) / k), int(h))] * k
+    return out
 
 
 def headline(items) -> str:

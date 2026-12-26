@@ -56,7 +56,12 @@ class Settings:
     theme: str = "system"          # тема: system | light | dark
     look: str = "workshop"         # оформление: workshop | console | glass
     palettes: dict = field(default_factory=dict)   # палитра каждого оформления: {"workshop": "blueprint"}
-    sort: str = "need"             # порядок карточек: need | time | name | own
+# порядок принтеров, ключи в sorting.py: сначала sort, при равенстве sort2; desc — в обратную сторону
+    sort: str = "need"
+    sort2: str = "name"
+    desc: bool = False
+    desc2: bool = False
+    groups: bool = True            # заголовки групп, когда делим по производителю, модели, месту…
     animations: bool = True
     labels: bool = False           # подписи у кнопок; без них — значки с подсказками
     ready_temp: int = 35           # «можно снимать», когда стол остыл до этой температуры

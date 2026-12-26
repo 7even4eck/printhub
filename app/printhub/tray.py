@@ -10,7 +10,8 @@ import threading
 import time
 from dataclasses import dataclass, field
 
-from .ui.layout import headline, order
+from .sorting import arrange
+from .ui.layout import headline
 
 log = logging.getLogger("printhub.tray")
 MAX_PRINTERS = 15
@@ -57,7 +58,9 @@ def until_morning() -> float:
 
 def build(app, fmt_time) -> list[Entry]:
     """Всё меню. app — PrintHubApp; действия здесь только называются, выполняет их программа."""
-    items = order(app._items(), "need")
+    found = app._items()
+    line = [s for _, group in arrange([i[3] for i in found], "need", "name") for s in group]
+    items = [next(i for i in found if i[3] is s) for s in line]
     out = [Entry("Открыть PrintHub", lambda: app.show_window(), default=True), LINE]
     urgent = []
     for view, _, title, slot in items:

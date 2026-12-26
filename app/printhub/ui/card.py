@@ -482,7 +482,9 @@ class PrinterCard(CardBase):
         if self.h:
             p = self.pal
             n = max(3, len(self.pct_txt.value or ""))
-            self.pct_txt.size = round(max(48, min(170, self.h * (0.25 if self.view == "ready" else 0.31), self.text_w / (p["digit"] * n))))
+            # у готовой детали снизу кнопка: числу остаётся то, что не заняли имя, две строки пояснения, место и кнопка
+            tall = min(self.h * 0.25, self.h - 254) if self.view == "ready" else self.h * 0.31
+            self.pct_txt.size = round(max(40, min(170, tall, self.text_w / (p["digit"] * n))))
 
 
 class GlassCard(CardBase):

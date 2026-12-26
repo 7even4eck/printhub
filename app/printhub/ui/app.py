@@ -28,6 +28,7 @@ from .. import manual
 from ..logs import export_logs
 from ..netinfo import mac_for
 from ..notify import system_notify
+from ..sorting import KEYS, PLASTICS, arrange, describe
 from .. import autostart, instance, taskbar
 from ..tray import Tray, quiet_text
 from ..paths import real, data_dir, is_portable, assets_dir
@@ -39,14 +40,10 @@ from .buttons import bed_icon, button, nozzle_icon
 from .card import GlassCard, PrinterCard, fmt_time
 from .console_view import PANEL, ROW_MAX, ROW_MIN, ConsolePanel, ConsoleRow, header_row
 from .logo import logo
-from .layout import GAP, columns, headline, order, tile
+from .layout import GAP, HEAD, columns, grouped, headline, side_by_side, tile
 
 log = logging.getLogger("printhub.ui")
 PAD = 32               # поля окна
-SORTS = {"need": "Сначала где нужен я", "time": "Кто раньше закончит", "name": "По имени", "own": "Свой порядок"}
-PLASTICS = [("#F4F4F0", "Белый"), ("#9A9FA3", "Серый"), ("#23272A", "Чёрный"), ("#D92D27", "Красный"), ("#F0761B", "Оранжевый"),
-            ("#F5C71A", "Жёлтый"), ("#2FA84F", "Зелёный"), ("#1BB5B0", "Бирюзовый"), ("#2B6FD6", "Синий"), ("#7A45C9", "Фиолетовый"),
-            ("#F08BB4", "Розовый"), ("#8A5A35", "Коричневый"), ("#F0CFA8", "Телесный"), ("#C9A23A", "Золото")]
 
 
 class Slot:
@@ -174,23 +171,14 @@ class PrintHubApp:
         btn_style = ft.ButtonStyle(shape=shape, bgcolor=p["on_ground"], color=p["ground"], padding=ft.Padding(18, 0, 18, 0),
                                    text_style=ft.TextStyle(size=16, font_family=p["font_b"]))
         words = self.cfg.settings.labels
-        if words:
-            self.sort_box = ft.Dropdown(
-                value=self.cfg.settings.sort, width=250, text_size=16, content_padding=ft.Padding(12, 13, 8, 13),
-                border_color=p["edge"], border_radius=min(12, p["radius"]), color=p["text"], filled=True, fill_color=p["card"], bgcolor=p["sheet"],
-                tooltip="Порядок карточек", on_select=lambda e: self.set_sort(e.control.value),
-                options=[ft.DropdownOption(key=k, text=t) for k, t in SORTS.items()])
-        else:
-            self.sort_box = ft.PopupMenuButton(icon=ft.Icons.SORT_ROUNDED, icon_color=p["on_ground"], tooltip="Порядок: " + SORTS[self.sort].lower(),
-                                               width=44, height=44, padding=0)
-            self._sort_menu()
-
         def tool(icon, tip, on_click):
             return ft.IconButton(icon, tooltip=tip, icon_color=p["on_ground"], width=44, height=44, on_click=on_click,
                                  style=ft.ButtonStyle(shape=shape))
         header = ft.Row([
             logo(p, p["ground"], 50), self.head_box,
-            ft.Row([self.sort_box,
+            ft.Row([ft.OutlinedButton("Порядок", icon=ft.Icons.SORT_ROUNDED, height=44, on_click=lambda e: self.open_sort(),
+                                      style=ft.ButtonStyle(shape=shape, color=p["on_ground"], side=ft.BorderSide(1, p["edge"]))) if words else
+                    tool(ft.Icons.SORT_ROUNDED, "Порядок", lambda e: self.open_sort()),
                     ft.FilledButton("Добавить", height=44, tooltip="Добавить принтер", on_click=lambda e: self.open_add(), style=btn_style) if words else
                     ft.IconButton(ft.Icons.ADD_ROUNDED, tooltip="Добавить принтер", width=44, height=44, icon_color=p["ground"], on_click=lambda e: self.open_add(),
                                   style=ft.ButtonStyle(shape=shape, bgcolor=p["on_ground"])),
@@ -198,7 +186,8 @@ class PrintHubApp:
                     tool(ft.Icons.TUNE, "Настройки", lambda e: self.open_settings()),
                     tool(ft.Icons.INFO_OUTLINE, "О приложении", lambda e: self.open_about())], spacing=6, tight=True),
         ], vertical_alignment=ft.CrossAxisAlignment.CENTER, spacing=0)
-        self.header = header
+        self.header, self.sort_btn = header, header.controls[2].controls[0]
+        self._sort_tip()
         self.header_box = ft.Column([header], spacing=10)
         self.empty = ft.Container(
             ft.Column([
@@ -272,32 +261,66 @@ class PrintHubApp:
         for s in self.slots:
             if s.card:
                 s.card.set_hover(False, update=False)
-        how = self.cfg.settings.sort
-        slots = [i[3] for i in order(items, how) if i[3].card]
+        groups = self._groups()
+        slots = [s for _, g in groups for s in g]
+        own = self.cfg.settings.sort == "own"
         w, h = self.win
         head_h = 50 + (54 if self.narrow else 0)
         if w < 560 and self.narrow and self.cfg.settings.labels:
             head_h += 50
         if self.pal["layout"] == "rows":
-            self._console_layout(slots, w, h, head_h + 30, how)
+            self._console_layout(groups, slots, w, h, head_h + 30, own)
         else:
-            place = columns if self.pal["layout"] == "tall" else tile
-            for slot, (cw, ch) in zip(slots, place(len(slots), w - 2 * PAD, h - 22 - head_h - 2 * GAP)):
+            room = (w - 2 * PAD, h - 22 - head_h - 2 * GAP)
+            tall, titled = self.pal["layout"] == "tall", bool(groups) and groups[0][0] != ""
+            one_row = side_by_side([len(g) for _, g in groups], *room) if titled and tall else None
+            sizes = [one_row] * len(slots) if one_row else grouped([len(g) for _, g in groups], *room, tall) if titled else (columns if tall else tile)(len(slots), *room)
+            for slot, (cw, ch) in zip(slots, sizes):
                 slot.card.set_size(cw, ch)
                 if slot.card.state is not None:
                     slot.card.draw(time.time())
-            self.grid.controls = [self._cell(s, how == "own") for s in slots] + ([ft.Container(width=max(1, w - 2 * PAD), height=1)] if slots else [])
-        self.shown = [id(s) for s in slots]
+            cells = []
+            for title, group in groups:
+                if one_row:
+                    width = one_row[0] * len(group) + GAP * (len(group) - 1)
+                    cells.append(ft.Column([self._group_title(title, len(group), width),
+                                            ft.Row([self._cell(s, own) for s in group], spacing=GAP, width=width)], spacing=GAP, width=width))
+                    continue
+                cells += ([self._group_title(title, len(group), room[0])] if titled else []) + [self._cell(s, own) for s in group]
+            self.grid.controls = cells + ([ft.Container(width=max(1, room[0]), height=1)] if slots else [])
+        self.shown = self._shape(groups)
         self.head_txt.value = headline(items)
         self.empty.visible = not self.slots
         self.page.update()
 
+    def _groups(self):
+        """Принтеры в выбранном порядке: [(заголовок группы, принтеры)]. Заголовки пустые, если делить не на что."""
+        st = self.cfg.settings
+        groups = arrange([s for s in self.slots if s.card], st.sort, st.sort2, st.desc, st.desc2)
+        if len(groups) > 1 and st.groups:
+            return groups
+        slots = [s for _, g in groups for s in g]
+        return [("", slots)] if slots else []
+
+    @staticmethod
+    def _shape(groups):
+        return [(title, [id(s) for s in g]) for title, g in groups]
+
+    def _group_title(self, title, count, width):
+        p = self.pal
+        return ft.Container(ft.Row([ft.Text(title, size=19, font_family=p["font_b"], color=p["on_ground"], no_wrap=True, overflow=ft.TextOverflow.ELLIPSIS),
+                                    ft.Text(str(count), size=15, color=p["on_ground_soft"]),
+                                    ft.Container(height=1, expand=True, bgcolor=p["on_ground_soft"], opacity=0.5)], spacing=10,
+                                   vertical_alignment=ft.CrossAxisAlignment.CENTER), width=width, height=HEAD)
+
     # ---------- оформление «Пульт» ----------
-    def _console_layout(self, slots, w, h, head_h, how):
+    def _console_layout(self, groups, slots, w, h, head_h, own):
         wide = w >= 900 and bool(slots)                  # на узком окне панели нет, строка открывает окно принтера
         width = w - 2 * (PAD - 12) - (PANEL if wide else 0)
         body = h - head_h
-        row_h = max(ROW_MIN, min(ROW_MAX, (body - 50) / max(1, len(slots))))
+        titled = bool(groups) and groups[0][0] != ""
+        heads = len(groups) * (HEAD + 14) if titled else 0
+        row_h = max(ROW_MIN, min(ROW_MAX, (body - 50 - heads) / max(1, len(slots))))
         if getattr(self, "chosen", None) not in slots:
             self.chosen = slots[0] if slots else None
         for slot in slots:
@@ -306,7 +329,11 @@ class PrintHubApp:
             slot.card.paint()
             slot.card.draw(time.time())
         self.columns_box.content = header_row(self.pal, width) if slots else None
-        self.grid.controls = [self._cell(s, how == "own") for s in slots]
+        self.grid.controls = []
+        for title, group in groups:
+            if titled:
+                self.grid.controls.append(ft.Container(self._group_title(title, len(group), width - 24), padding=ft.Padding(12, 14, 12, 0)))
+            self.grid.controls += [self._cell(s, own) for s in group]
         self.panel_box.visible = wide
         if not wide:
             self.panel = None
@@ -380,28 +407,92 @@ class PrintHubApp:
         self.cfg.save()
         self.refresh_grid()
 
-    @property
-    def sort(self) -> str:
-        return self.cfg.settings.sort if self.cfg.settings.sort in SORTS else "need"
+    def _sort_tip(self):
+        st = self.cfg.settings
+        self.sort_btn.tooltip = "Порядок. " + describe(st.sort, st.sort2, st.desc, st.desc2)
 
-    def _sort_menu(self):
-        self.sort_box.tooltip = "Порядок: " + SORTS[self.sort].lower()
-        self.sort_box.items = [ft.PopupMenuItem(t, checked=k == self.sort, on_click=lambda e, k=k: self.set_sort(k)) for k, t in SORTS.items()]
+    def open_sort(self):
+        """Порядок принтеров: слева «Сначала», справа «Затем». Нажатие выбирает, второе переворачивает. Видно сразу."""
+        st, p = self.cfg.settings, self.pal
+        if st.sort not in KEYS:
+            st.sort = "need"
+        before = (st.sort, st.sort2, st.desc, st.desc2, st.groups)
+        w = min(680, self.win[0] - 90)
+        left, right = ft.Column(spacing=2, expand=True), ft.Column(spacing=2, expand=True)
+        titles = ft.Switch(label="Заголовки групп")
 
-    def set_sort(self, key):
-        self.cfg.settings.sort = key
-        self.cfg.save()
-        if not self.cfg.settings.labels:
-            self._sort_menu()
-        self.refresh_grid()
-        if key == "own":
-            self.toast("Перетащите карточку на место другой, порядок запомнится")
+        def apply():
+            self.cfg.save()
+            self._sort_tip()
+            fill()
+            self.refresh_grid()
+
+        def press(level, key):
+            field, desc = ("sort", "desc") if level == 1 else ("sort2", "desc2")
+            if getattr(st, field) == key:
+                if not key or not KEYS[key][2]:            # у «Не важно» и «Своего порядка» обратной стороны нет
+                    return
+                setattr(st, desc, not getattr(st, desc))
+            else:
+                setattr(st, field, key)
+                setattr(st, desc, False)
+                if st.sort2 == st.sort:                    # слева выбрали то, что было справа
+                    st.sort2, st.desc2 = "", False
+                if level == 1 and key == "own":
+                    self.toast("Перетащите карточку на место другой, порядок запомнится")
+            apply()
+
+        def row(level, key):
+            on = key == (st.sort if level == 1 else st.sort2)
+            off = level == 2 and (st.sort == "own" or key == st.sort)
+            name, up, down, _ = KEYS.get(key, ("Не важно", "", "", False))
+            desc = st.desc if level == 1 else st.desc2
+            ink = "#FFFFFF" if on else p["text"]
+            way = [ft.Text(down if desc else up, size=12, color="#DDF3E4", visible=w >= 560),
+                   ft.Icon(ft.Icons.ARROW_UPWARD_ROUNDED if desc else ft.Icons.ARROW_DOWNWARD_ROUNDED, size=16, color="#FFFFFF", visible=bool(down))] if on else []
+            return ft.Container(ft.Row([ft.Text(name, size=14, color=ink, font_family=p["font_b"] if on else p["font"], expand=True, no_wrap=True), *way], spacing=5),
+                                height=33, padding=ft.Padding(11, 0, 9, 0), border_radius=min(8, p["radius"]), bgcolor=T.GREEN if on and not off else None,
+                                opacity=0.35 if off else 1, ink=not off, on_click=None if off else (lambda e: press(level, key)),
+                                tooltip="Нажмите ещё раз: " + (up if desc else down) if on and down else None)
+
+        def fill():
+            left.controls = [row(1, k) for k in KEYS]
+            right.controls = [row(2, k) for k in ["", *(k for k in KEYS if k != "own")]]
+            can = KEYS[st.sort][3]
+            titles.value, titles.disabled = st.groups and can, not can
+            titles.tooltip = None if can else "Есть, когда слева состояние, производитель, модель, место, цвет или файл"
+
+        def set_titles(e):
+            st.groups = e.control.value
+            apply()
+
+        def cancel(_):
+            self.close()
+            if (st.sort, st.sort2, st.desc, st.desc2, st.groups) != before:
+                st.sort, st.sort2, st.desc, st.desc2, st.groups = before
+                apply()
+        titles.on_change = set_titles
+        fill()
+        high = len(KEYS) * 35
+
+        def head(title, note):
+            return ft.Row([ft.Text(title, size=16, font_family=p["font_b"], color=p["text"]), ft.Text(note, size=13, color=p["muted"], no_wrap=True)],
+                          spacing=8, expand=True, vertical_alignment=ft.CrossAxisAlignment.CENTER)
+        body = ft.Column([
+            ft.Text("Нажмите, чтобы выбрать. Нажмите ещё раз, чтобы перевернуть.", size=13, color=p["muted"]),
+            ft.Row([head("Сначала", ""), ft.Container(width=25), head("Затем", "если одинаково")], spacing=0),
+            ft.Row([left, ft.Container(width=1, height=high, bgcolor=p["edge"], margin=ft.Margin(12, 0, 12, 0)), right], spacing=0,
+                   vertical_alignment=ft.CrossAxisAlignment.START),
+            titles], spacing=10, width=w, height=min(high + 125, self.win[1] - 190), scroll=ft.ScrollMode.AUTO)
+        dlg = self._dialog("Порядок принтеров", body, [ft.TextButton("Отмена", on_click=cancel), ft.FilledButton("Готово", on_click=lambda _: self.close())])
+        dlg.barrier_color = "#33000000"                    # фон почти не затемняем: видно, как карточки переставляются
+        self.page.show_dialog(dlg)
 
     def resort(self):
         """Состояния изменились: обновить значок, строку вверху и порядок, но не дёргать карточки под курсором."""
         self.set_icon()
         items = self._items()
-        ids = [id(i[3]) for i in order(items, self.cfg.settings.sort) if i[3].card]
+        ids = self._shape(self._groups())
         if ids != getattr(self, "shown", None) and not (
                 time.time() - getattr(self, "hover_at", 0) < 60 and any(s.card and s.card.hovered for s in self.slots)):
             self.refresh_grid()
