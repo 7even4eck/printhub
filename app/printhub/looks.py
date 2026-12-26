@@ -37,7 +37,7 @@ LOOKS = {"workshop": _l("Мастерская", "cards", "grid", "workshop", 6, 
          "glass": _l("Спокойное стекло", "tall", "hotend", "glass", 22, 18, 1)}
 BASE = {"cards": "workshop", "rows": "console", "tall": "glass"}      # чьи палитры подходят к расстановке
 
-# ключ, название, что красит. Этот же список видит человек в окне «Своя палитра» и в памятке
+# ключ, название, что красит. Этот же список видит человек в окне «Своя палитра» и в «О приложении»
 COLORS = [
     ("ground", "Фон окна", "Всё, что позади карточек"),
     ("grid", "Рисунок на фоне", "Сетка в «Мастерской», линии в «Пульте», хотенд в «Стекле»"),
@@ -171,80 +171,12 @@ def folder(kind: str) -> Path:
     """kind: looks — оформления, palettes — палитры."""
     d = data_dir() / kind
     d.mkdir(parents=True, exist_ok=True)
-    guide = d / ("КАК СДЕЛАТЬ ПАЛИТРУ.txt" if kind == "palettes" else "КАК СДЕЛАТЬ ОФОРМЛЕНИЕ.txt")
-    try:
-        text = guide_text() if kind == "palettes" else look_guide_text()
-        if not guide.exists() or guide.read_text(encoding="utf-8-sig") != text:
-            guide.write_text(text, encoding="utf-8-sig")
-    except OSError as e:
-        log.warning("Памятка не записана: %s", e)
+    for name in ("КАК СДЕЛАТЬ ПАЛИТРУ.txt", "КАК СДЕЛАТЬ ОФОРМЛЕНИЕ.txt"):     # памятки прошлых версий: теперь всё в «О приложении»
+        try:
+            (d / name).unlink(missing_ok=True)
+        except OSError:                                                          # открыта в Блокноте: уберём в другой раз
+            pass
     return d
-
-
-def guide_text() -> str:
-    rows = "\n".join(f'  {k:<8} {n}. {w}.' for k, n, w in COLORS)
-    sample = json.dumps(to_file(dict(BUILTIN["workshop"]["blueprint"], name="Моя палитра", author="Ваше имя")), ensure_ascii=False, indent=2)
-    return f"""КАК СДЕЛАТЬ СВОЮ ПАЛИТРУ ДЛЯ PRINTHUB
-
-Самый простой способ: Настройки -> плюсик в ряду «Цветовая палитра».
-Там видно, что красит каждый цвет, и файл писать не нужно.
-
-Вручную: создайте в этой папке файл с окончанием .json и таким содержимым:
-
-{sample}
-
-ЧТО ЗА ЧТО ОТВЕЧАЕТ
-  name     Название палитры.
-  author   Кто сделал. Можно не писать.
-  look     Для какого оформления: workshop (Мастерская), console (Пульт)
-           или glass (Спокойное стекло).
-  dark     Цвета для тёмной темы.
-  light    Цвета для светлой темы. Можно сделать только один из двух,
-           тогда он подойдёт к обеим темам.
-
-ЦВЕТА ДЛЯ КАЖДОЙ ТЕМЫ
-{rows}
-
-Цвет пишется так: # и шесть знаков, например #2FC46B.
-Если какой-то цвет пропущен, возьмётся из стандартной палитры.
-
-НЕ МЕНЯЕТСЯ НИГДЕ: красный (беда), оранжевый (нагрев)
-и зелёная карточка «Можно снимать». По ним сразу видно, что с принтером.
-
-Поделиться: отправьте файл .json другу или в проект на GitHub.
-"""
-
-
-def look_guide_text() -> str:
-    def rows(d):
-        return "\n".join(f"             {k:<9} {v if isinstance(v, str) else v[1]}" for k, v in d.items())
-    sample = json.dumps(to_file(dict(LOOKS["glass"], name="Моё оформление", author="Ваше имя")), ensure_ascii=False, indent=2)
-    return f"""КАК СДЕЛАТЬ СВОЁ ОФОРМЛЕНИЕ ДЛЯ PRINTHUB
-
-Самый простой способ: Настройки -> плюсик в ряду «Оформление».
-Там сразу видно, что получается, и файл писать не нужно.
-
-Вручную: создайте в этой папке файл с окончанием .json и таким содержимым:
-
-{sample}
-
-ЧТО ЗА ЧТО ОТВЕЧАЕТ
-  name        Название.
-  author      Кто сделал. Можно не писать.
-  layout      Как расставлены принтеры:
-{rows(LAYOUTS)}
-  background  Рисунок позади карточек:
-{rows(BACKGROUNDS)}
-  font        Шрифты:
-{rows(FONT_SETS)}
-  radius      Скругление углов, от 0 до 28.
-  glass       Прозрачность карточек в процентах, от 0 до 60.
-  border      Толщина рамки, от 0 до 4.
-
-Цвета сюда не входят: они в палитрах, у них свой плюсик и своя папка.
-
-Поделиться: отправьте файл .json другу или в проект на GitHub.
-"""
 
 
 def to_file(pal: dict) -> dict:

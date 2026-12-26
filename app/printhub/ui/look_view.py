@@ -2,7 +2,6 @@
 import colorsys
 import json
 import logging
-import os
 import time
 from pathlib import Path
 
@@ -12,7 +11,6 @@ import flet.canvas as cv
 from .. import looks
 from ..config import PrinterEntry, Settings
 from ..creality import PrinterState
-from ..paths import real
 from . import theme as T
 from .card import GlassCard, PartArt, PrinterCard
 from .console_view import ConsoleRow
@@ -59,9 +57,7 @@ class LookView:
         items = [ft.PopupMenuItem("Создать в редакторе", icon=ft.Icons.TUNE if kind == "looks" else ft.Icons.PALETTE_OUTLINED,
                                   on_click=lambda e: self.edit_look() if kind == "looks" else self.edit()),
                  ft.PopupMenuItem("Добавить из файла", icon=ft.Icons.FILE_OPEN_OUTLINED, on_click=lambda e: self.app._bg(self.load()))]
-        if os.name == "nt":
-            items.append(ft.PopupMenuItem("Открыть папку с памяткой", icon=ft.Icons.FOLDER_OPEN,
-                                          on_click=lambda e: os.startfile(real(looks.folder(kind)))))
+        items.append(ft.PopupMenuItem("Как это сделать", icon=ft.Icons.HELP_OUTLINE, on_click=lambda e: (self.app.close(), self.app.open_about("look"))))
         face = ft.Column([ft.Container(ft.Icon(ft.Icons.ADD_ROUNDED, size=34, color=p["text"]), width=w, height=h, border_radius=4,
                                        alignment=ft.Alignment.CENTER, bgcolor=p["pill"], border=ft.Border.all(1, p["edge"])),
                           ft.Container(ft.Text("Добавить", size=13, color=p["text"]), height=24 if kind == "looks" else 28,

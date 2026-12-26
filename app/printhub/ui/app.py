@@ -1,6 +1,5 @@
 """Главное окно PrintHub: сетка карточек, диалоги, уведомления, автопоиск."""
 import asyncio
-import json
 import logging
 import os
 import re
@@ -8,16 +7,13 @@ import sys
 import threading
 import time
 import urllib.request
-import webbrowser
 from dataclasses import replace
-from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
 import flet as ft
 import flet.canvas as cv
 
-from .. import VERSION, REPO, REPO_URL
 from ..config import Config, PrinterEntry
 from .. import creality, looks, previews
 from ..anycubic import AnycubicPrinter, material_of, read_paints
@@ -25,13 +21,12 @@ from ..camera import CameraServer
 from ..creality import CrealityPrinter
 from ..discovery import candidate_networks, describe as describe_nets, identify, scan
 from .. import manual
-from ..logs import export_logs
 from ..netinfo import mac_for
 from ..notify import system_notify
 from ..sorting import KEYS, PLASTICS, arrange, describe
 from .. import autostart, instance, taskbar
 from ..tray import Tray, quiet_text
-from ..paths import real, data_dir, is_portable, assets_dir
+from ..paths import assets_dir
 from . import theme as T
 from .camera_view import CameraView, make_player
 from .control_view import ControlView
@@ -39,6 +34,7 @@ from .look_view import LookView
 from .buttons import bed_icon, button, nozzle_icon
 from .card import GlassCard, PrinterCard, fmt_time
 from .console_view import PANEL, ROW_MAX, ROW_MIN, ConsolePanel, ConsoleRow, header_row
+from .about_view import AboutView
 from .hint import CardHint, FileHint
 from .logo import logo
 from . import ember_words
@@ -1596,65 +1592,8 @@ class PrintHubApp:
             [ft.TextButton("Отмена", on_click=cancel), ft.FilledButton("Сохранить", on_click=save)])
         self.page.show_dialog(dlg)
 
-    def open_about(self):
-        p = self.pal
-        upd = ft.Text("", size=13, color=p["muted"])
-        anon = ft.Checkbox(label="Скрыть личные данные (IP, MAC, имена принтеров и файлов)", value=True)
-
-        async def check_updates(_):
-            upd.value = "Проверяю…"
-            self.page.update()
-
-            def get():
-                req = urllib.request.Request(f"https://api.github.com/repos/{REPO}/releases/latest",
-                                             headers={"Accept": "application/vnd.github+json", "User-Agent": "PrintHub"})
-                with urllib.request.urlopen(req, timeout=10) as r:
-                    return json.loads(r.read())
-            try:
-                rel = await asyncio.to_thread(get)
-                tag = str(rel.get("tag_name", "")).lstrip("v")
-                upd.value = f"Есть новая версия {tag}! Откройте страницу проекта → Releases." if tag and tag != VERSION \
-                    else "У вас последняя версия."
-            except Exception as ex:
-                upd.value = "Пока нет опубликованных версий на GitHub." if "404" in str(ex) else f"Не удалось проверить: {ex}"
-            self.page.update()
-
-        async def save_logs(_):
-            name = f"PrintHub_logs_{datetime.now():%Y%m%d_%H%M}.zip"
-            path = await self.file_picker.save_file(dialog_title="Сохранить логи", file_name=name, allowed_extensions=["zip"])
-            if not path:
-                return
-            if not path.lower().endswith(".zip"):
-                path += ".zip"
-            try:
-                export_logs(path, self.cfg, anon.value)
-                self.toast(f"Логи сохранены: {path}")
-            except Exception as ex:
-                log.exception("Не удалось сохранить логи")
-                self.toast(f"Не удалось сохранить логи: {ex}")
-
-        pet = self.guest = self._mascot(170, p["glass_solid"], "happy")
-
-        taps = {"n": 0}
-
-        def next_mood(_):
-            taps["n"] += 1
-            if self.door.here and taps["n"] == 18:
-                self.page.run_task(self.door.confess)
-            pet.mood = list(MOODS)[(list(MOODS).index(pet.mood) + 1) % len(MOODS)]
-        self.page.show_dialog(self._dialog("О приложении", ft.Column([
-            ft.Row([logo(p, p["glass_solid"], 60), ft.Container(expand=True)] + ([ft.Container(pet.root, on_click=next_mood, tooltip=pet.name)] if pet else [])),
-            ft.Text(f"Версия {VERSION}" + (" · портативная" if is_portable() else ""), size=16, weight=ft.FontWeight.W_600),
-            ft.Text(f"Настройки и логи: {real(data_dir())}", size=12, color=p["muted"], selectable=True),
-            ft.Text("Авторы: 7even4eck и Claude (Anthropic). Лицензия MIT.", size=13),
-            ft.Row([ft.OutlinedButton("Страница на GitHub", icon=ft.Icons.OPEN_IN_NEW, on_click=lambda _: webbrowser.open(REPO_URL)),
-                    ft.OutlinedButton("Проверить обновления", icon=ft.Icons.SYSTEM_UPDATE, on_click=check_updates)], wrap=True),
-            upd, ft.Divider(),
-            ft.Text("Отчёт об ошибке", weight=ft.FontWeight.W_600),
-            ft.Text("Сохраните логи в ZIP и пришлите их разработчику или приложите к Issue на GitHub.", size=13, color=p["muted"]),
-            anon, ft.FilledButton("Сохранить логи", icon=ft.Icons.SAVE_ALT, on_click=save_logs),
-        ], tight=True, spacing=10, width=460),
-            [ft.TextButton("Закрыть", on_click=lambda _: self.close())]))
+    def open_about(self, section="main"):
+        AboutView(self, section).open()
 
 
 async def main(page: ft.Page):

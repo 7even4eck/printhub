@@ -1,6 +1,5 @@
 """Оформление «Пульт»: принтеры строками, справа панель выбранного принтера."""
 import math
-import time
 
 import flet as ft
 import flet.canvas as cv
