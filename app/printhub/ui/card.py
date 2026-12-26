@@ -22,6 +22,7 @@ import flet as ft
 import flet.canvas as cv
 
 from . import theme as T
+from .buttons import bed_icon, nozzle_icon
 from ..looks import contrast, visible_on
 from .part import N, TOP, VIEW_H, VIEW_W, clip, layer_y, shape_for
 
@@ -251,8 +252,7 @@ class CardBase:
         p = self.pal
         self.net_box = ft.Container(
             ft.Column([self.file_txt, self.sub_txt,
-                       ft.Row([ft.Text("Сопло", size=13, color=p["muted"], width=44), self.noz_txt], spacing=4),
-                       ft.Row([ft.Text("Стол", size=13, color=p["muted"], width=44), self.bed_txt], spacing=4),
+                       ft.Row([nozzle_icon(p["muted"]), self.noz_txt, ft.Container(width=6), bed_icon(p["muted"]), self.bed_txt], spacing=5),
                        self.ip_chip, self.mac_chip], spacing=4, tight=True),
             left=10, bottom=10, padding=10, border_radius=max(6, p["radius"] - 6), visible=False, bgcolor=p["glass_solid"],
             border=ft.Border.all(1, p["edge"]))

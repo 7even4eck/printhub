@@ -40,3 +40,8 @@ def logs_dir() -> Path:
 
 def assets_dir() -> Path:
     return Path(__file__).resolve().parent.parent / "assets"
+
+
+def real(path) -> str:
+    """Настоящее место папки. Python из Microsoft Store хранит данные не там, где говорит, и Проводник их не находит."""
+    return os.path.realpath(path)

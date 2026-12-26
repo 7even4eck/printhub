@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+import sys
 import threading
 import time
 import urllib.request
@@ -27,13 +28,14 @@ from .. import manual
 from ..logs import export_logs
 from ..netinfo import mac_for
 from ..notify import system_notify
-from .. import instance, taskbar
+from .. import autostart, instance, taskbar
 from ..tray import Tray, quiet_text
-from ..paths import data_dir, is_portable, assets_dir
+from ..paths import real, data_dir, is_portable, assets_dir
 from . import theme as T
 from .camera_view import CameraView, make_player
 from .control_view import ControlView
 from .look_view import LookView
+from .buttons import bed_icon, button, nozzle_icon
 from .card import GlassCard, PrinterCard, fmt_time
 from .console_view import PANEL, ROW_MAX, ROW_MIN, ConsolePanel, ConsoleRow, header_row
 from .logo import logo
@@ -41,6 +43,7 @@ from .layout import GAP, columns, headline, order, tile
 
 log = logging.getLogger("printhub.ui")
 PAD = 32               # поля окна
+SORTS = {"need": "Сначала где нужен я", "time": "Кто раньше закончит", "name": "По имени", "own": "Свой порядок"}
 PLASTICS = [("#F4F4F0", "Белый"), ("#9A9FA3", "Серый"), ("#23272A", "Чёрный"), ("#D92D27", "Красный"), ("#F0761B", "Оранжевый"),
             ("#F5C71A", "Жёлтый"), ("#2FA84F", "Зелёный"), ("#1BB5B0", "Бирюзовый"), ("#2B6FD6", "Синий"), ("#7A45C9", "Фиолетовый"),
             ("#F08BB4", "Розовый"), ("#8A5A35", "Коричневый"), ("#F0CFA8", "Телесный"), ("#C9A23A", "Золото")]
@@ -170,12 +173,17 @@ class PrintHubApp:
         shape = ft.RoundedRectangleBorder(radius=min(12, p["radius"]))
         btn_style = ft.ButtonStyle(shape=shape, bgcolor=p["on_ground"], color=p["ground"], padding=ft.Padding(18, 0, 18, 0),
                                    text_style=ft.TextStyle(size=16, font_family=p["font_b"]))
-        self.sort_box = ft.Dropdown(
-            value=self.cfg.settings.sort, width=250, text_size=16, content_padding=ft.Padding(12, 13, 8, 13),
-            border_color=p["edge"], border_radius=min(12, p["radius"]), color=p["text"], filled=True, fill_color=p["card"], bgcolor=p["sheet"],
-            tooltip="Порядок карточек", on_select=self.set_sort, options=[
-                ft.DropdownOption(key="need", text="Сначала где нужен я"), ft.DropdownOption(key="time", text="Кто раньше закончит"),
-                ft.DropdownOption(key="name", text="По имени"), ft.DropdownOption(key="own", text="Свой порядок")])
+        words = self.cfg.settings.labels
+        if words:
+            self.sort_box = ft.Dropdown(
+                value=self.cfg.settings.sort, width=250, text_size=16, content_padding=ft.Padding(12, 13, 8, 13),
+                border_color=p["edge"], border_radius=min(12, p["radius"]), color=p["text"], filled=True, fill_color=p["card"], bgcolor=p["sheet"],
+                tooltip="Порядок карточек", on_select=lambda e: self.set_sort(e.control.value),
+                options=[ft.DropdownOption(key=k, text=t) for k, t in SORTS.items()])
+        else:
+            self.sort_box = ft.PopupMenuButton(icon=ft.Icons.SORT_ROUNDED, icon_color=p["on_ground"], tooltip="Порядок: " + SORTS[self.sort].lower(),
+                                               width=44, height=44, padding=0)
+            self._sort_menu()
 
         def tool(icon, tip, on_click):
             return ft.IconButton(icon, tooltip=tip, icon_color=p["on_ground"], width=44, height=44, on_click=on_click,
@@ -183,7 +191,9 @@ class PrintHubApp:
         header = ft.Row([
             logo(p, p["ground"], 50), self.head_box,
             ft.Row([self.sort_box,
-                    ft.FilledButton("Добавить", height=44, tooltip="Добавить принтер", on_click=lambda e: self.open_add(), style=btn_style),
+                    ft.FilledButton("Добавить", height=44, tooltip="Добавить принтер", on_click=lambda e: self.open_add(), style=btn_style) if words else
+                    ft.IconButton(ft.Icons.ADD_ROUNDED, tooltip="Добавить принтер", width=44, height=44, icon_color=p["ground"], on_click=lambda e: self.open_add(),
+                                  style=ft.ButtonStyle(shape=shape, bgcolor=p["on_ground"])),
                     tool(ft.Icons.REFRESH, "Найти принтеры заново", lambda e: self.page.run_task(self.rediscover, True)),
                     tool(ft.Icons.TUNE, "Настройки", lambda e: self.open_settings()),
                     tool(ft.Icons.INFO_OUTLINE, "О приложении", lambda e: self.open_about())], spacing=6, tight=True),
@@ -237,7 +247,7 @@ class PrintHubApp:
         self.bed.shapes = T.background(self.pal, w, h)
         # узкое окно: кнопки уходят на вторую строку
         logo, title, tools = self.header.controls if len(self.header.controls) == 3 else (*self.header.controls, self.header_box.controls[1])
-        self.narrow = w < 900
+        self.narrow = w < (900 if self.cfg.settings.labels else 560)
         self.header.controls = [logo, title] if self.narrow else [logo, title, tools]
         self.header_box.controls = [self.header, tools] if self.narrow else [self.header]
         tools.wrap = self.narrow
@@ -266,7 +276,7 @@ class PrintHubApp:
         slots = [i[3] for i in order(items, how) if i[3].card]
         w, h = self.win
         head_h = 50 + (54 if self.narrow else 0)
-        if w < 560 and self.narrow:
+        if w < 560 and self.narrow and self.cfg.settings.labels:
             head_h += 50
         if self.pal["layout"] == "rows":
             self._console_layout(slots, w, h, head_h + 30, how)
@@ -370,11 +380,21 @@ class PrintHubApp:
         self.cfg.save()
         self.refresh_grid()
 
-    def set_sort(self, e):
-        self.cfg.settings.sort = e.control.value
+    @property
+    def sort(self) -> str:
+        return self.cfg.settings.sort if self.cfg.settings.sort in SORTS else "need"
+
+    def _sort_menu(self):
+        self.sort_box.tooltip = "Порядок: " + SORTS[self.sort].lower()
+        self.sort_box.items = [ft.PopupMenuItem(t, checked=k == self.sort, on_click=lambda e, k=k: self.set_sort(k)) for k, t in SORTS.items()]
+
+    def set_sort(self, key):
+        self.cfg.settings.sort = key
         self.cfg.save()
+        if not self.cfg.settings.labels:
+            self._sort_menu()
         self.refresh_grid()
-        if e.control.value == "own":
+        if key == "own":
             self.toast("Перетащите карточку на место другой, порядок запомнится")
 
     def resort(self):
@@ -430,7 +450,13 @@ class PrintHubApp:
             self.tray = tray
             tray.refresh()
             self.page.window.prevent_close = True
+            threading.Thread(target=autostart.refresh, daemon=True).start()
         self.page.window.on_event = self._on_window
+        if "--tray" in sys.argv:                 # запустились вместе с Windows
+            if self.tray:
+                self.hidden = True
+            else:
+                self.show_window()
 
     def _on_window(self, e):
         if e.type == ft.WindowEventType.CLOSE and self.tray:
@@ -901,21 +927,46 @@ class PrintHubApp:
                 busy.visible, info.value = False, f"Загрузка не удалась: {ex}"
                 self.page.update()
 
-        controls = []
+        controls, words = [], self.cfg.settings.labels
+
+        def add(icon, text, on_click, kind="tonal"):
+            b = button(p, words, icon, text, on_click, kind)
+            controls.append(b)
+            return b
         if st.phase in ("printing", "prepare"):
-            controls.append(ft.FilledButton("Пауза", icon=ft.Icons.PAUSE, on_click=lambda _: self.page.run_task(act, d.pause(), "Пауза отправлена")))
+            add(ft.Icons.PAUSE_ROUNDED, "Пауза", lambda _: self.page.run_task(act, d.pause(), "Пауза отправлена"), "main")
         if st.phase == "paused":
-            controls.append(ft.FilledButton("Продолжить", icon=ft.Icons.PLAY_ARROW, on_click=lambda _: self.page.run_task(act, d.resume(), "Продолжаем")))
+            add(ft.Icons.PLAY_ARROW_ROUNDED, "Продолжить", lambda _: self.page.run_task(act, d.resume(), "Продолжаем"), "main")
         if st.phase in ("printing", "prepare", "paused"):
-            controls.append(ft.OutlinedButton("Стоп", icon=ft.Icons.STOP, on_click=lambda _: confirm(
-                "Остановить печать?", "Печать будет прервана, продолжить её будет нельзя.",
-                lambda: self.page.run_task(act, d.stop(), "Стоп отправлен"))))
+            add(ft.Icons.STOP_ROUNDED, "Стоп", lambda _: self.ask_stop(slot), "danger")
         if st.online:
-            controls.append(ft.FilledTonalButton("Управление", icon=ft.Icons.TUNE, on_click=lambda _: ControlView(self, slot).open()))
+            add(ft.Icons.OPEN_WITH_ROUNDED, "Управление", lambda _: self.open_control(slot))
         if slot.modules().get("camera"):
-            controls.append(ft.FilledTonalButton("Камера", icon=ft.Icons.VIDEOCAM_OUTLINED, on_click=lambda _: self.open_camera(slot)))
-        light = ft.Switch(label="Подсветка", value=slot.modules().get("light") == 1,
-                          on_change=lambda e: self.page.run_task(act, self.set_light(slot, e.control.value), "Готово"))
+            add(ft.Icons.VIDEOCAM_OUTLINED, "Камера", lambda _: self.open_camera(slot))
+        if "light" in slot.modules():
+            lit = {"on": slot.modules().get("light") == 1}
+
+            def paint_light():
+                lamp.icon = ft.Icons.LIGHTBULB if lit["on"] else ft.Icons.LIGHTBULB_OUTLINE
+                lamp.tooltip = "Выключить подсветку" if lit["on"] else "Включить подсветку"
+                color = T.YELLOW if lit["on"] else p["text"]
+                if words:
+                    lamp.style.icon_color = color
+                else:
+                    lamp.icon_color = color
+
+            async def toggle(_):
+                want = not lit["on"]
+                try:
+                    await self.set_light(slot, want)
+                    lit["on"] = want
+                    paint_light()
+                    lamp.update()
+                except Exception as ex:
+                    log.warning("Подсветка не переключилась: %s", ex)
+                    self.toast(f"Подсветка не переключилась: {ex}")
+            lamp = add(ft.Icons.LIGHTBULB_OUTLINE, "Подсветка", toggle)
+            paint_light()
         if slot.job_done and slot.view in ("ready", "cool"):
             def dismiss(_):
                 self.taken(card)
@@ -925,29 +976,28 @@ class PrintHubApp:
         head = ft.Column([
             ft.Text(" · ".join(x for x in (card.model, slot.entry.place) if x), size=13, color=p["muted"]),
             ft.Text(f"{card.status_txt.value} · {card.pct_txt.value}", size=20, weight=ft.FontWeight.W_700),
-            ft.Text(f"Сопло {card.noz_txt.value}   Стол {card.bed_txt.value}", size=14),
+            ft.Row([nozzle_icon(p["muted"]), ft.Text(card.noz_txt.value, size=15), ft.Container(width=8), bed_icon(p["muted"]), ft.Text(card.bed_txt.value, size=15)], spacing=6),
             ft.Text(st.file or "", size=13, color=p["muted"], no_wrap=True, overflow=ft.TextOverflow.ELLIPSIS),
         ], spacing=4)
-        light.visible = "light" in slot.modules()
         ace = ft.Row([ft.Container(ft.Row([
             ft.Container(width=14, height=14, border_radius=7, bgcolor=a["color"] or None, border=ft.Border.all(1, p["muted"])),
             ft.Text(f"{a['slot']}: " + ("пусто" if a["empty"] else a["type"]), size=12,
                     weight=ft.FontWeight.W_700 if a["loaded"] else None)], spacing=6, tight=True),
             padding=ft.Padding(10, 6, 10, 6), border_radius=4, bgcolor=p["pill"]) for a in st.ace], wrap=True, spacing=6, visible=bool(st.ace))
         content = ft.Column([
-            head, ft.Row(controls + [light], wrap=True, spacing=8), ace,
+            head, ft.Row(controls, wrap=True, spacing=8), ace,
             ft.Divider(),
             ft.Row([ft.Text("Файлы на принтере", weight=ft.FontWeight.W_600), busy, ft.Container(expand=True),
-                    ft.TextButton("Обновить", icon=ft.Icons.REFRESH, on_click=lambda _: self.page.run_task(load_files))]),
+                    button(p, words, ft.Icons.REFRESH, "Обновить", lambda _: self.page.run_task(load_files), "plain", "Обновить список файлов", 40)]),
             files_list,
             ft.FilledButton("Загрузить файл и напечатать", icon=ft.Icons.UPLOAD_FILE, on_click=upload),
             info,
         ], tight=True, spacing=10, width=460, scroll=ft.ScrollMode.AUTO)
         self.page.show_dialog(self._dialog(slot.entry.title, content, [
-            ft.TextButton("Модули", icon=ft.Icons.EXTENSION_OUTLINED, on_click=lambda _: self.open_modules(slot)),
-            ft.TextButton("Удалить из списка", on_click=lambda _: confirm(
+            button(p, words, ft.Icons.EXTENSION_OUTLINED, "Модули", lambda _: self.open_modules(slot), "plain", "Камера, лампа и другие модули", 40),
+            button(p, words, ft.Icons.DELETE_OUTLINE, "Убрать", lambda _: confirm(
                 "Убрать принтер?", "Принтер исчезнет из PrintHub (сам принтер не изменится). Вернуть можно через «Добавить принтер».",
-                lambda: self.remove_slot(slot))),
+                lambda: self.remove_slot(slot)), "plain", "Убрать принтер из списка", 40),
             ft.TextButton("Закрыть", on_click=lambda _: self.close())]))
         if st.online:
             self.page.run_task(load_files)
@@ -1282,13 +1332,21 @@ class PrintHubApp:
         subnets = ft.TextField(label="Дополнительные сети для поиска (через запятую)", value=", ".join(s.subnets),
                                hint_text="обычно не нужно, находятся сами")
 
+        labels = ft.Switch(label="Подписи у кнопок", value=s.labels, tooltip="Выключено: значки, что они значат, видно при наведении")
+        boot_was = autostart.enabled()
+        boot = ft.Switch(label="Запускать вместе с Windows, сразу к часам", value=boot_was, visible=autostart.available() and bool(self.tray))
         on_close = ft.Dropdown(label="Когда закрываю окно крестиком", value=s.on_close, width=320, visible=bool(self.tray), options=[
             ft.DropdownOption(key="tray", text="Спрятать к часам"), ft.DropdownOption(key="exit", text="Закрыть программу"),
             ft.DropdownOption(key="ask", text="Спросить")])
 
         def save(_):
             s.animations = anim.value
-            s.on_close = on_close.value
+            s.on_close, s.labels = on_close.value, labels.value
+            if boot.value != boot_was:
+                try:
+                    autostart.set_enabled(boot.value)
+                except RuntimeError as ex:
+                    self.toast(str(ex))
             try:
                 s.ready_temp = max(20, min(80, int(ready.value)))
             except ValueError:
@@ -1313,7 +1371,8 @@ class PrintHubApp:
 
         look_box = look.section()
         dlg = look.dlg = self._dialog("Настройки", ft.Column([
-            look_box, anim, on_close, ft.Divider(),
+            look_box, ft.Row([anim, labels], wrap=True, spacing=24), ft.Divider(),
+            ft.Text("Окно", weight=ft.FontWeight.W_600, visible=bool(self.tray)), on_close, boot,
             ft.Text("Печать", weight=ft.FontWeight.W_600), ready,
             ft.Text("Уведомления", weight=ft.FontWeight.W_600), *boxes.values(),
             ft.Text("Камера", weight=ft.FontWeight.W_600), shots,
@@ -1362,7 +1421,7 @@ class PrintHubApp:
         self.page.show_dialog(self._dialog("О приложении", ft.Column([
             logo(p, p["glass_solid"], 60),
             ft.Text(f"Версия {VERSION}" + (" · портативная" if is_portable() else ""), size=16, weight=ft.FontWeight.W_600),
-            ft.Text(f"Настройки и логи: {data_dir()}", size=12, color=p["muted"], selectable=True),
+            ft.Text(f"Настройки и логи: {real(data_dir())}", size=12, color=p["muted"], selectable=True),
             ft.Text("Авторы: 7even4eck и Claude (Anthropic). Лицензия MIT.", size=13),
             ft.Row([ft.OutlinedButton("Страница на GitHub", icon=ft.Icons.OPEN_IN_NEW, on_click=lambda _: webbrowser.open(REPO_URL)),
                     ft.OutlinedButton("Проверить обновления", icon=ft.Icons.SYSTEM_UPDATE, on_click=check_updates)], wrap=True),

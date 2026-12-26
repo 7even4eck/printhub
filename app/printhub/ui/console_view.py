@@ -6,6 +6,7 @@ import flet as ft
 import flet.canvas as cv
 
 from . import theme as T
+from .buttons import bed_icon, button, nozzle_icon
 from .card import CardBase, fill, stroke
 from ..looks import mix, visible_on
 
@@ -142,14 +143,16 @@ class ConsolePanel(CardBase):
         self.file_txt.max_lines, self.file_txt.no_wrap = 2, False
         self.noz_txt.size = self.bed_txt.size = 20
         self.main = ft.FilledButton("", height=48, width=PANEL - 48)
-        shape = ft.RoundedRectangleBorder(radius=min(12, p["radius"]))
-
-        def small(text, on_click):
-            return ft.OutlinedButton(text, height=44, expand=True, on_click=on_click, style=ft.ButtonStyle(
-                shape=shape, color=p["text"], bgcolor=p["ground"], side=ft.BorderSide(1, p["edge"]), padding=ft.Padding(6, 0, 6, 0)))
-        self.files_btn = small("Файлы", lambda e: self.app.open_printer(self.slot.card))
-        self.ctl_btn = small("Управление", lambda e: self.app.open_control(self.slot))
-        self.stop_btn = small("Стоп", lambda e: self.app.ask_stop(self.slot))
+        def small(icon, text, on_click, kind="tonal"):
+            b = button(p, self.settings.labels, icon, text, on_click, kind, expand=True)
+            b.style.bgcolor, b.style.side = T.GREEN if kind == "main" else p["ground"], ft.BorderSide(1, T.GREEN if kind == "main" else p["edge"])
+            return b
+        self.pause_btn = small(ft.Icons.PAUSE_ROUNDED, "Пауза", None, "main")
+        self.stop_btn = small(ft.Icons.STOP_ROUNDED, "Стоп", lambda e: self.app.ask_stop(self.slot), "danger")
+        self.files_btn = small(ft.Icons.FOLDER_OUTLINED, "Файлы", lambda e: self.app.open_printer(self.slot.card))
+        self.ctl_btn = small(ft.Icons.OPEN_WITH_ROUNDED, "Управление", lambda e: self.app.open_control(self.slot))
+        rows = [[self.pause_btn, self.stop_btn], [self.files_btn, self.ctl_btn]] if self.settings.labels else \
+            [[self.pause_btn, self.stop_btn, self.files_btn, self.ctl_btn]]
         label = lambda t: ft.Text(t, size=13, color=p["muted"])
         self.art_box = ft.Container(self.art.root, bgcolor=p["ground"], border_radius=min(20, p["radius"]), alignment=ft.Alignment.CENTER, padding=10)
         self.top = ft.Column([
@@ -157,11 +160,11 @@ class ConsolePanel(CardBase):
                        ft.Row([self.place_txt, self.mods], spacing=6, height=30)], spacing=0),
             self.art_box,
             ft.Row([self.pct_txt, self.time_txt], spacing=14, vertical_alignment=ft.CrossAxisAlignment.CENTER),
-            ft.Row([ft.Column([label("Сопло"), self.noz_txt], spacing=0, expand=True), ft.Column([label("Стол"), self.bed_txt], spacing=0, expand=True)]),
+            ft.Row([ft.Row([nozzle_icon(p["muted"]), self.noz_txt], spacing=8, expand=True), ft.Row([bed_icon(p["muted"]), self.bed_txt], spacing=8, expand=True)]),
             ft.Column([label("Файл"), self.file_txt, self.sub_txt], spacing=0),
             self.ip_chip, self.mac_chip], spacing=12, scroll=ft.ScrollMode.AUTO, expand=True)
         self.set_net_texts()
-        return ft.Container(ft.Column([self.top, self.main, ft.Row([self.stop_btn, self.files_btn, self.ctl_btn], spacing=8)], spacing=10),
+        return ft.Container(ft.Column([self.top, self.main, *[ft.Row(x, spacing=8) for x in rows]], spacing=10),
                             width=PANEL, bgcolor=T.alpha(p["card"], p["card_alpha"]), padding=ft.Padding(24, 18, 24, 20),
                             blur=ft.Blur(24, 24) if p["card_alpha"] < 1 else None,
                             border=ft.Border(left=ft.BorderSide(p["border"], p["edge"])) if p["border"] else None)
@@ -172,7 +175,7 @@ class ConsolePanel(CardBase):
     def set_size(self, w, h):
         self.w, self.h = w, h
         self.root.height = h
-        self.art_box.width, art_h = PANEL - 48, max(130, min(420, h - 535))
+        self.art_box.width, art_h = PANEL - 48, max(130, min(420, h - (535 if self.settings.labels else 485)))
         self.art_box.height = art_h
         self.art.set_size(PANEL - 68, art_h - 20)
 
@@ -182,16 +185,22 @@ class ConsolePanel(CardBase):
         self.place_txt.color = self.edit_btn.icon_color = p["muted"]
         self.art_box.bgcolor = p["ready"] if v == "ready" else p["ground"]
         d, act = self.slot.driver, self.app.act
-        text, do = {
-            "print": ("Пауза", lambda e: act(d.pause(), "Пауза отправлена")), "heat": ("Пауза", lambda e: act(d.pause(), "Пауза отправлена")),
-            "pause": ("Продолжить печать", lambda e: act(d.resume(), "Продолжаем")),
-            "ready": ("Деталь снята", lambda e: self.app.taken(self.slot.card)),
-        }.get(v, ("Напечатать файл", lambda e: self.app.open_printer(self.slot.card)))
+        working, paused = v in ("print", "heat"), v == "pause"
+        text, do = ("Деталь снята", lambda e: self.app.taken(self.slot.card)) if v == "ready" else \
+            ("Напечатать файл", lambda e: self.app.open_printer(self.slot.card))
         self.main.content, self.main.on_click = text, do
-        self.main.visible = v not in ("offline", "stopping", "done", "cool", "error")
+        self.main.visible = v in ("ready", "idle")
+        self.pause_btn.visible = working or paused
+        b, icon = self.pause_btn, ft.Icons.PLAY_ARROW_ROUNDED if paused else ft.Icons.PAUSE_ROUNDED
+        b.icon = icon
+        if self.settings.labels:
+            b.content = "Продолжить" if paused else "Пауза"
+        else:
+            b.tooltip = "Продолжить печать" if paused else "Пауза"
+        b.on_click = (lambda e: act(d.resume(), "Продолжаем")) if paused else (lambda e: act(d.pause(), "Пауза отправлена"))
         self.main.style = ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=min(12, p["radius"])), bgcolor=T.GREEN, color="#FFFFFF",
                                          text_style=ft.TextStyle(size=16, font_family=p["font_b"]))
-        self.stop_btn.visible = v in ("print", "heat", "pause")
+        self.stop_btn.visible = working or paused
         self.ctl_btn.disabled = v == "offline"
 
 

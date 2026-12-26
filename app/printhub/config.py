@@ -58,6 +58,7 @@ class Settings:
     palettes: dict = field(default_factory=dict)   # палитра каждого оформления: {"workshop": "blueprint"}
     sort: str = "need"             # порядок карточек: need | time | name | own
     animations: bool = True
+    labels: bool = False           # подписи у кнопок; без них — значки с подсказками
     ready_temp: int = 35           # «можно снимать», когда стол остыл до этой температуры
     notify_finished: bool = True
     notify_ready: bool = True

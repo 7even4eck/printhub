@@ -6,6 +6,8 @@ from .paths import assets_dir
 
 
 def run():
+    import sys
+    hidden = "--tray" in sys.argv                      # запуск вместе с Windows: сразу к часам, без окна
     setup_logging()
     from .ui.app import main
     import os
@@ -17,7 +19,7 @@ def run():
         if instance.already_running():
             return
         instance.listen()
-        ft.run(main, assets_dir=str(assets_dir()))
+        ft.run(main, assets_dir=str(assets_dir()), view=ft.AppView.FLET_APP_HIDDEN if hidden else ft.AppView.FLET_APP)
 
 
 if __name__ == "__main__":
