@@ -17,6 +17,7 @@ from ..logs import export_logs
 from ..paths import data_dir, is_portable, real
 from . import theme as T
 from .logo import logo
+from .ember_vault import Vault
 from .look_view import LookView
 from .mascot import MOODS
 
@@ -123,7 +124,7 @@ class AboutView:
             pet.mood = list(MOODS)[(list(MOODS).index(pet.mood) + 1) % len(MOODS)]
         words = ft.Column([logo(p, p["pill"], 64), ft.Text(f"Версия {VERSION}" + (" · портативная" if is_portable() else ""), size=20, color=p["text"], font_family=p["font_b"]),
                            self.t("Одно окно для всех 3D-принтеров в локальной сети. Без облака и без замены прошивки.")], spacing=12, expand=True, alignment=ft.MainAxisAlignment.CENTER)
-        hero = ft.Container(ft.Row([words] + ([ft.Container(pet.root, on_click=next_mood, tooltip=pet.name)] if pet else []), spacing=16), padding=20, bgcolor=p["pill"],
+        hero = ft.Container(ft.Row([words] + ([ft.Container(pet.root, on_click=next_mood, on_long_press=(lambda e: Vault(app).open()) if app.door.here else None, tooltip=pet.name)] if pet else []), spacing=16), padding=20, bgcolor=p["pill"],
                             border_radius=min(18, p["radius"] + 6))
         return [hero,
                 ft.Row([ft.FilledButton("Проверить обновления", icon=ft.Icons.SYSTEM_UPDATE, on_click=check),
