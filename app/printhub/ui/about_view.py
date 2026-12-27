@@ -18,6 +18,7 @@ from ..paths import data_dir, is_portable, real
 from . import theme as T
 from .logo import logo
 from .helper import Helper
+from .keep import Keep
 from .look_view import LookView
 from .mascot import MOODS
 
@@ -29,6 +30,7 @@ SECTIONS = {"main": ("О программе", ft.Icons.INFO_OUTLINE), "use": ("�
 class AboutView:
     def __init__(self, app, section="main"):
         self.app, self.page, self.p, self.now = app, app.page, app.pal, section
+        self.keep = Keep(app)
 
     def open(self):
         p, (w, h) = self.p, self.app.win
@@ -152,7 +154,7 @@ class AboutView:
         pet = None
         if not self.helper:                                    # окно маленькое: маскот по-старому, рядом с логотипом
             pet = app.guest = app._mascot(210, p["pill"], "happy")
-        words = ft.Column([logo(p, p["pill"], 64), ft.Text(f"Версия {VERSION}" + (" · портативная" if is_portable() else ""), size=20, color=p["text"], font_family=p["font_b"]),
+        words = ft.Column([ft.Container(logo(p, p["pill"], 64), on_click=self.keep.tap), ft.Text(f"Версия {VERSION}" + (" · портативная" if is_portable() else ""), size=20, color=p["text"], font_family=p["font_b"]),
                            self.t("Одно окно для всех 3D-принтеров в локальной сети. Без облака и без замены прошивки.")], spacing=12, expand=True, alignment=ft.MainAxisAlignment.CENTER)
         hero = ft.Container(ft.Row([words] + ([ft.Container(pet.root, on_click=self.poke, tooltip=pet.name)] if pet else []), spacing=16), padding=20, bgcolor=p["pill"],
                             border_radius=min(18, p["radius"] + 6))
