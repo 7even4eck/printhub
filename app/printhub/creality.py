@@ -46,6 +46,7 @@ class PrinterState:
     error: int = 0
     updated: float = 0.0
     note: str = ""             # подсказка на карточке, когда нет связи («Включите LAN-режим»)
+    why: str = ""              # что показала проверка связи, коротко (reach.py)
     # Дополнительные модули, о которых сообщил сам принтер (значки на карточке). Нет ключа — нет модуля:
     # camera, light (0/1), usb, cfs, chamber (температура внутри корпуса, °C)
     modules: dict = field(default_factory=dict)

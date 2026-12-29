@@ -112,6 +112,38 @@ class Pen:
         for x, y, w in _layers(tuple(shapes), tuple(cut), h, gap):
             self.bar(x, y, w, h, color)
 
+    def gear(self, x, y, r, turn, color, core):
+        """Шестерёнка: восемь зубцов, turn — поворот."""
+        pts = []
+        for i in range(8):
+            for a, k in ((-0.30, 0.76), (-0.19, 1), (0.19, 1), (0.30, 0.76)):
+                w = turn + i * math.pi / 4 + a
+                pts.append((x + r * k * math.cos(w), y + r * k * math.sin(w)))
+        self.poly(pts, color)
+        self.dot(x, y, r * 0.34, core)
+        if not self.small:
+            self.dot(x, y, r * 0.14, INK)
+
+    def crown(self, x, y, w, h, tilt=0.0):
+        """Корона, стоит на точке (x, y)."""
+        ca, sa = math.cos(tilt), math.sin(tilt)
+
+        def at(u, v):
+            return x + u * w * ca + v * h * sa, y + u * w * sa - v * h * ca
+        self.poly([at(u, v) for u, v in ((-0.5, 0), (-0.56, 0.8), (-0.24, 0.42), (0, 1.15), (0.24, 0.42), (0.56, 0.8), (0.5, 0))], SUN)
+        if not self.small:
+            for (u, v), c in (((-0.56, 0.86), self.white), ((0, 1.2), HOT), ((0.56, 0.86), self.white)):
+                self.dot(*at(u, v), 4.4, c)
+
+    def wrench(self, x, y, angle, size=1.0):
+        """Гаечный ключ: (x, y) — где держат, angle — куда смотрит зев."""
+        dx, dy = math.cos(angle), math.sin(angle)
+        a, b, k = 30 * size, 62 * size, size
+        self.curve((x - dx * a, y - dy * a), [((x, y), (x + dx * b, y + dy * b))], 10 * k, self.white)
+        hx, hy = x + dx * (b + 8 * k), y + dy * (b + 8 * k)
+        self.poly([(hx + 21 * k * math.cos(angle + t), hy + 21 * k * math.sin(angle + t)) for t in (0.45, 0.95, 1.6, 2.3, 3.14, 3.98, 4.68, 5.33, 5.83)] +
+                  [(hx + 5 * k * math.cos(angle - 0.9), hy + 5 * k * math.sin(angle - 0.9)), (hx - 3 * k * dx, hy - 3 * k * dy), (hx + 5 * k * math.cos(angle + 0.9), hy + 5 * k * math.sin(angle + 0.9))], self.white)
+
     # общие детали
     def eye(self, x, y, mood, f, k=1.0, rim=None):
         k *= 1.5 if self.small else 1
@@ -270,10 +302,131 @@ def katushka(pen, mood, f):
         pen.curve((84, 262), [((44, 300), (end, 330))], 7, HOT)
 
 
+def filamentina(pen, mood, f):
+    """Принтесса-мастерица: пучки из шестерёнок, очки, комбинезон и гаечный ключ."""
+    wave = math.sin(f * 0.8)
+    low = 10 if mood == "sleep" else -6 * (f % 2) if mood == "happy" else 0      # во сне оседает, от радости подпрыгивает
+    glow = mix(pen.body, "#FFFFFF", 0.78)
+    turn = {"sleep": 0.2, "oops": 0.2}.get(mood, f * 0.2)
+    # пучки крутятся навстречу, как в редукторе
+    tone = {"happy": SUN, "sleep": "#8A918D"}.get(mood, HOT)
+    core = mix(tone, "#FFFFFF", 0.3)
+    pen.gear(116, 50 + low, 40, turn, tone, core)
+    if mood != "oops":
+        pen.gear(284, 50 + low, 40, -turn + 0.39, tone, core)
+    else:                                                        # одна отскочила на пружинке
+        pen.curve((278, 62), [((306, 54), (288, 40)), ((274, 26), (306, 26)), ((330, 24), (312, 8))], 5, pen.white)
+        pen.gear(348, 296, 38, 0.5 + 0.12 * (f % 2), HOT, core)
+    # ноги и комбинезон
+    for x in (166, 214):
+        pen.bar(x, 276 + max(0, low), 20, 46 - max(0, low), pen.light, 6)
+        pen.bar(x - 7, 314 + min(0, low), 34, 20, pen.dark, 9)
+    pen.bar(186, 164 + low, 28, 24, pen.white, 5)
+    pen.bar(152, 182 + low, 96, 104, pen.body, 22)
+    pen.bar(158, 220 + low, 84, 66, pen.dark, 12)
+    for x in (163, 227):
+        pen.bar(x, 185 + low, 10, 44, pen.dark, 4)
+        pen.dot(x + 5, 227 + low, 5.5, SUN)
+    pen.bar(180, 242 + low, 40, 26, pen.light, 6)
+    if not pen.small:
+        pen.curve((187, 249 + low), [((200, 255 + low), (213, 249 + low))], 3, pen.dark)
+    if mood == "sleep":                                          # на зарядке
+        pen.curve((156, 276 + low), [((110, 322), (62, 304)), ((30, 292), (30, 262))], 6, pen.white)
+        pen.bar(18, 236, 24, 30, pen.light, 6)
+        pen.bar(8, 218, 44, 22, pen.white, 6)
+        pen.wrench(330, 322, math.pi * 0.985, 0.8)
+    # руки до головы
+    if mood == "work":
+        a = -math.pi / 2 + 0.16 + 0.24 * wave
+        pen.curve((242, 204), [((304, 206), (316, 158))], 13, pen.dark)
+        pen.wrench(316, 156, a)
+        pen.dot(316, 158, 12, pen.white if pen.small else mix(pen.white, pen.dark, 0.12))
+        pen.curve((158, 204), [((96, 196), (80, 236))], 13, pen.dark)
+        pen.nozzle(78, 248, k=0.95)
+        pen.pile(78, f, (74, 74, 60, 46, 34))
+    elif mood == "sleep":
+        for m in (-1, 1):
+            pen.curve((200 + m * 42, 206 + low), [((200 + m * 78, 244 + low), (200 + m * 40, 264 + low))], 13, pen.dark)
+            pen.dot(200 + m * 40, 264 + low, 12, pen.white)
+    # голова и экран
+    pen.bar(114, 44 + low, 172, 128, pen.body, 44)
+    pen.bar(146, 51 + low, 84, 7, pen.light, 3.5)
+    pen.bar(130, 72 + low, 140, 84, INK, 32)
+    ey, d, big = 110 + low, 33, 1.2 if pen.small else 1
+    gx, gy = pen.gaze or (0.25, 0.1)
+    for m in (-1, 1):
+        x = 200 + m * d
+        if mood == "sleep":
+            pen.curve((x - 12, ey), [((x, ey + 12), (x + 12, ey))], 5.5, glow)
+        elif mood == "happy":
+            pen.curve((x - 12 * big, ey + 5), [((x, ey - 14), (x + 12 * big, ey + 5))], 6 * big, glow)
+        elif mood == "work" and f % 9 == 8:
+            pen.curve((x - 11, ey), [((x, ey + 3), (x + 11, ey))], 5, glow)
+        else:
+            wide = mood == "oops"
+            pen.dot(x, ey, (15 if wide else 14) * big, glow)
+            shift = (2.5 if f % 2 else -2.5) if wide else 4.5 * gx
+            pen.dot(x + shift, ey + (0 if wide else 4 * gy), (4.5 if wide else 7.5) * big, INK)
+            if not pen.small and not wide:
+                pen.dot(x + shift + 3.5, ey + 4 * gy - 4, 3, "#FFFFFF")
+    # очки: на глазах, во сне подняты на лоб, при ошибке съехали
+    if mood == "sleep":
+        gy_, slant = 66 + low, 0
+    else:
+        gy_, slant = ey, 7 if mood == "oops" else 0
+    for m in (-1, 1):
+        pen.ring(200 + m * d, gy_ + m * slant, 23, 7 if pen.small else 6, SUN)
+    pen.curve((190, gy_ - slant * 0.3), [((200, gy_ - 3), (210, gy_ + slant * 0.3))], 6, SUN)
+    if not pen.small:
+        for m in (-1, 1):
+            pen.bar(200 + m * 57 - 7, ey + 21, 14, 7, HOT, 3.5)
+            x, y = 200 + m * d, ey + (m * slant if mood == "oops" else 0)
+            if mood == "sleep":                                  # реснички опущены
+                for a, b, c in ((9, 6, 14), (14, 1, 8)):
+                    pen.curve((x + m * a, y + b), [((x + m * (a + 2), y + (b + c) / 2), (x + m * (a + 5), y + c))], 3.6, glow)
+            else:
+                for a, b in ((17, 19), (23, 11)):
+                    pen.curve((x + m * a, y - b), [((x + m * (a + 3), y - b - 2), (x + m * (a + 7), y - b - 6))], 3.6, glow)
+    my = 140 + low
+    if mood == "oops":
+        pen.curve((190, my + 5), [((195, my - 3), (200, my + 4)), ((205, my + 11), (210, my + 3))], 5, glow)
+    elif pen.beat > 0:
+        pen.bar(190, my - 3, 20, 4 + 4 * pen.beat, glow, 5)
+    elif mood == "happy":
+        pen.bar(187, my - 5, 26, 14, glow, 7)
+        pen.bar(187, my - 6, 26, 6, INK, 0)
+    elif mood != "sleep":
+        pen.curve((190, my), [((200, my + 9), (210, my))], 5, glow)
+    if mood == "sleep":
+        pen.crown(236, 46 + low, 54, 24, 0.32)
+    else:
+        pen.crown(200, 47 + low - (7 if mood == "happy" and f % 2 else 0), 58, 26, 0.05 * wave if mood == "work" else -0.16 if mood == "oops" else 0)
+    # руки поверх головы
+    if mood == "happy":
+        pen.curve((158, 204 + low), [((52, 214 + low), (50, 140 + low))], 13, pen.dark)
+        pen.dot(50, 138 + low, 12, pen.white)
+        pen.curve((242, 204 + low), [((350, 214 + low), (350, 140 + low))], 13, pen.dark)
+        pen.wrench(350, 138 + low, -math.pi / 2 + 0.3 * (1 if f % 2 else -1), 0.9)
+        pen.dot(350, 138 + low, 12, mix(pen.white, pen.dark, 0.12))
+        pen.salute(66, 72, f)
+        pen.salute(334, 66, f + 1)
+    elif mood == "oops":
+        for m in (-1, 1):
+            pen.curve((200 + m * 42, 206), [((200 + m * 108, 216), (200 + m * 80, 160))], 13, pen.dark)
+            pen.dot(200 + m * 80, 158, 12, pen.white)
+        pen.noodles(70, 274)
+        if not pen.small:
+            for x, y in ((306, 322), (276, 326)):                # гайки рассыпались
+                pen.dot(x, y, 6, SUN)
+    elif mood == "sleep":
+        pen.zzz(330, 70, f)
+
+
 MASCOTS = {
     "sloyonik": ("Слоёник", sloyonik),
     "hotik": ("Хотик", hotik),
-    "katushka": ("Катушка", katushka),
+    "katushka": ("Улитушка", katushka),                          # ключ прежний, чтобы не сбить выбранного
+    "filamentina": ("Филаментина", filamentina),
 }
 
 

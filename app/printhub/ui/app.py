@@ -21,6 +21,7 @@ from ..creality import CrealityPrinter
 from ..discovery import candidate_networks, describe as describe_nets, identify, scan
 from .. import manual
 from ..netinfo import mac_for
+from ..reach import examine, general
 from ..notify import system_notify
 from ..sorting import KEYS, PLASTICS, arrange, describe
 from .. import autostart, instance, taskbar
@@ -66,7 +67,7 @@ class Slot:
         self.own_light = False       # своя лампа: что мы включали в последний раз
         self.picture_lock = asyncio.Lock()
         self.mac_tried_at = 0.0      # когда последний раз пытались узнать MAC
-
+        self.trouble, self.trouble_at = None, 0.0      # почему нет связи (reach.Verdict) и когда проверяли
 
     @property
     def plastic(self):
@@ -724,6 +725,8 @@ class PrintHubApp:
                 slot.print_temp = round(st.nozzle_target)
         self._notify_transitions(slot, prev_view, view, st)
         slot.view, slot.prev_phase = view, st.phase
+        if view != "offline":
+            slot.trouble, slot.trouble_at, st.why = None, 0.0, ""
         if st.hostname and st.model and not slot.entry.model:
             slot.entry.model = st.model
             self.cfg.save()
@@ -853,6 +856,25 @@ class PrintHubApp:
             lost = [s for s in self.slots if s.driver and not s.driver.state.online and s.driver.fail_count >= 2]
             if lost and time.time() - self.last_scan > 90:
                 await self.rediscover(False)
+            for s in lost:
+                if not s.driver.state.online and time.time() - s.trouble_at > 60:
+                    try:
+                        await self.find_trouble(s)
+                    except Exception:
+                        log.exception("Проверка связи не удалась")
+
+    async def find_trouble(self, slot):
+        """Выяснить, почему нет связи, и показать коротко на карточке."""
+        slot.trouble_at = time.time()
+        st, e = slot.driver.state, slot.entry
+        v = await examine(e.ip, e.kind, e.mac, [x.entry.ip for x in self.slots if x.driver and x.driver.state.online], st.note)
+        if st.online:
+            return None
+        slot.trouble = v
+        if st.why != v.short:
+            st.why = v.short
+            self.on_state(slot, st)
+        return v
 
     async def _forgotten_heat(self, slot):
         st = slot.driver.state
@@ -940,10 +962,82 @@ class PrintHubApp:
             [ft.TextButton("Отмена", on_click=lambda _: self.close()), ft.FilledButton("Сохранить", on_click=save)]))
         choose(e.plastic)
 
-    def open_printer(self, card: PrinterCard):
+    def open_trouble(self, slot):
+        """Нет связи: что проверили, что мешает и что сделать."""
+        p, e = self.pal, slot.entry
+        pet = self.guest = self._mascot(110, p["glass_solid"])
+        if pet:
+            pet.mood = "oops"
+        title, body = ft.Text(size=18, font_family=p["font_b"], color=p["text"]), ft.Text(size=14, color=p["text"])
+        checks, steps = ft.Column(spacing=6, tight=True), ft.Column(spacing=10, tight=True)
+        bar = ft.ProgressBar(color=T.GREEN, bgcolor=p["pill"], bar_height=6, border_radius=3)
+        again, find = ft.FilledButton("Проверить снова", icon=ft.Icons.REFRESH), ft.OutlinedButton("Найти в сети", icon=ft.Icons.WIFI_FIND)
+        alive = {"on": True}
+
+        def show(v):
+            title.value, body.value = v.short, v.text
+            checks.controls = [ft.Row([ft.Icon(ft.Icons.CHECK_ROUNDED if ok else ft.Icons.CLOSE_ROUNDED, size=18, color=p["ok"] if ok else p["bad"]), ft.Text(name, size=13, color=p["muted"])], spacing=8)
+                               for name, ok in v.checks]
+            steps.controls = [ft.Row([ft.Container(ft.Text(str(n), size=13, color="#FFFFFF", font_family=p["font_b"]), width=24, height=24, border_radius=12, bgcolor=T.GREEN, alignment=ft.Alignment.CENTER),
+                                      ft.Text(text, size=14, color=p["text"], expand=True)], spacing=10, vertical_alignment=ft.CrossAxisAlignment.START) for n, text in enumerate(v.steps, 1)]
+
+        def busy(on, words=""):
+            bar.opacity, again.disabled, find.disabled = 1 if on else 0, on, on
+            if on:
+                title.value = words
+
+        async def check(search=False):
+            busy(True, "Ищу в сети…" if search else "Проверяю связь…")
+            self.page.update()
+            try:
+                if search:
+                    await self.rediscover(False)
+                v = None if slot.driver.state.online else await self.find_trouble(slot)
+            except Exception:
+                log.exception("Проверка связи не удалась")
+                v = slot.trouble
+            if alive["on"]:
+                busy(False)
+                show(v) if v else ok()
+                self.page.update()
+
+        def ok():
+            title.value, body.value, checks.controls, steps.controls = "Связь есть", "Принтер снова отвечает. Можно закрывать.", [], []
+            if pet:
+                pet.mood = "happy"
+
+        async def wait():
+            """Связь может вернуться сама, пока человек читает."""
+            while alive["on"]:
+                await asyncio.sleep(1)
+                if slot.driver.state.online:
+                    ok()
+                    busy(False)
+                    return self.page.update()
+        again.on_click, find.on_click = lambda _: self.page.run_task(check), lambda _: self.page.run_task(check, True)
+        dlg = self._dialog(e.title, ft.Column([
+            ft.Row(([pet.root] if pet else []) + [ft.Column([title, body], spacing=6, expand=True)], spacing=16, vertical_alignment=ft.CrossAxisAlignment.START),
+            bar, steps, ft.Divider(height=1, color=p["edge"]), checks, ft.Row([again, find], spacing=10, wrap=True)],
+            tight=True, spacing=14, width=500, scroll=ft.ScrollMode.AUTO if self.win[1] < 640 else None),
+            [ft.TextButton("Окно принтера", on_click=lambda _: (self.close(), self.open_printer(slot.card, True))), ft.TextButton("Закрыть", on_click=lambda _: self.close())])
+
+        def gone(_):
+            alive["on"] = False
+        dlg.on_dismiss = gone
+        busy(False)
+        if slot.trouble:
+            show(slot.trouble)
+        self.page.show_dialog(dlg)
+        self.page.run_task(wait)
+        if not slot.trouble or time.time() - slot.trouble_at > 20:
+            self.page.run_task(check)
+
+    def open_printer(self, card: PrinterCard, anyway=False):
         slot = next(s for s in self.slots if s.card is card)
         d, p = slot.driver, self.pal
         st = d.state
+        if slot.view == "offline" and not anyway:
+            return self.open_trouble(slot)
         files_list = ft.ListView(spacing=4)
 
         def fit_files():
@@ -1483,8 +1577,7 @@ class PrintHubApp:
                     pass
             found = await scan(nets, progress=prog)
             bar.value = 1
-            results.controls = [row(f) for f in found] or [ft.Text(
-                "Не нашёл. Принтер в другой сети? Введите его IP ниже (на экране принтера: Настройки → Сеть).", size=13, color=p["muted"])]
+            results.controls = [row(f) for f in found] or [ft.Text(await general(), size=13, color=p["muted"])]
             status.value = f"Найдено: {len(found)}"
             mood("happy" if found else "oops")
             self.page.update()
@@ -1497,8 +1590,13 @@ class PrintHubApp:
             self.page.update()
             item = await identify(ip, 6)
             if not item:
-                status.value = (f"По адресу {ip} принтер не отвечает ({creality.last_probe_error}). "
-                                "Если это Anycubic, включите на нём LAN-режим")
+                try:
+                    v = await examine(ip)
+                except ValueError:
+                    status.value = "Это не похоже на адрес. Он выглядит так: 192.168.1.23"
+                else:
+                    log.info("Проверка адреса: %s", creality.last_probe_error)
+                    status.value = f"{v.text} {v.steps[0]}. Если это Anycubic, включите на нём LAN-режим."
                 self.page.update()
                 return
             results.controls.insert(0, row(item))

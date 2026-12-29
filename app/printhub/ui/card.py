@@ -258,7 +258,7 @@ class CardBase:
         """Подробности для подсказки у мышки: (заголовок, пояснение, [(значок, имя, значение)])."""
         s, v = self.state, self.view
         if s is None or v == "offline":
-            return self.model, "Нет связи с принтером", []
+            return self.model, "Нажмите, и я скажу, что мешает связи", []
 
         def icon(name):
             return lambda color: ft.Icon(name, size=18, color=color)
@@ -472,7 +472,7 @@ class CardBase:
         elif view == "ready":
             big, left = f"{round(s.bed)}°", "Стол остыл, можно снимать"
         elif view == "offline":
-            big, left = "—", s.note or "Ищу в сети…"
+            big, left = "—", s.why or s.note or "Ищу в сети…"
         elif view == "error":
             big, left = str(s.error or "!"), "Код ошибки. Проверьте принтер"
         else:
