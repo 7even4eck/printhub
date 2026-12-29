@@ -28,6 +28,7 @@ FORMATS = {"step": ("STEP", "Для CAD: можно править размер�
 STAGES = {"read": ("Читаю файл", 0.0, 0.3), "shape": ("Ищу наружные стенки", 0.3, 0.45), "solid": ("Собираю деталь", 0.75, 0.25)}
 HEAVY = 6000               # граней в STEP: больше — CAD будет думать долго
 ROWS = 200
+TONES = 24                 # оттенков на картинке детали
 
 
 class RestoreView:
@@ -518,8 +519,8 @@ def picture(r, p, w, h):
 
     def fill(c):
         return ft.Paint(color=c, style=ft.PaintingStyle.FILL)
-    lap = 0.7 / k / up                                                # чуть внахлёст, чтобы между этажами не просвечивало
-    shapes, shades = [], [mix(body, "#000000", 0.62 - 0.1 * i) for i in range(6)]
+    lap = 0.4 / k / up                                                # чуть внахлёст, чтобы между этажами не просвечивало
+    shapes, shades = [], [mix(body, "#000000", 0.62 * (1 - i / (TONES - 1)) + 0.06) for i in range(TONES)]
     for z0, z1, rings, rim in r["pic"]:
         walls = []
         for ring, over in rings:
@@ -530,7 +531,10 @@ def picture(r, p, w, h):
                 if not ln or (nx * st + ny * ct) >= 0:                # отвёрнута от нас
                     continue
                 side = (nx * ct - ny * st) / ln
-                walls.append((-((a[0] + b[0]) * st + (a[1] + b[1]) * ct), min(5, int((side + 1) * 3)), a, b, c, d))
+                lean = -((c[0] + d[0] - a[0] - b[0]) * nx + (c[1] + d[1] - a[1] - b[1]) * ny) / (2 * ln)      # насколько стенка завалена к середине
+                lean /= math.hypot(lean, z1 - z0) or 1
+                light = (side + 1) / 2 * math.sqrt(max(0.0, 1 - lean * lean)) + max(-0.3, lean)
+                walls.append((-((a[0] + b[0]) * st + (a[1] + b[1]) * ct), max(0, min(TONES - 1, int(light * TONES))), a, b, c, d))
         walls.sort(key=lambda s: s[0])
         els, shade = [], None
         for _, c, a, b, a1, b1 in walls:

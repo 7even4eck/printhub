@@ -38,6 +38,7 @@ class Unit:
     th: int = None
     mark: tuple = None              # None у отвесной
     up: int = 0                     # номер плоскости, где верх
+    bow: tuple = None               # (r, z) круглого профиля
 
     @property
     def post(self):
@@ -244,9 +245,9 @@ class Solid:
                     continue
                 for e in r.edges:
                     if e.tl is not None and len(set(e.lo)) > 1 and len(set(e.hi)) > 1:
-                        uu.append(Unit(tuple(e.lo), tuple(e.hi), e.tl, e.th, e.mark))
+                        uu.append(Unit(tuple(e.lo), tuple(e.hi), e.tl, e.th, e.mark, 0, e.bow))
                     else:
-                        uu += self._flatten(e.lo, e.hi, e.mark)
+                        uu += self._flatten(e.lo, e.hi, e.mark, e.bow)
             for u in uu:
                 u.up = u.up or g + 1
             self.units.append(uu)
@@ -325,7 +326,7 @@ class Solid:
         wrong = {x for k, ff in enumerate(flat_loops) for f in ff for x in self._crossed(f, k)}
         if wrong and again:                                            # дуги площадки задели друг друга: эти оставляем гранями
             for g, uu in enumerate(self.units):
-                self.units[g] = [x for u in uu for x in (self._flatten(u.lo, u.hi, u.mark) if (g, u.tl) in wrong or (u.up, u.th) in wrong else [u])]
+                self.units[g] = [x for u in uu for x in (self._flatten(u.lo, u.hi, u.mark, u.bow) if (g, u.tl) in wrong or (u.up, u.th) in wrong else [u])]
                 for u in self.units[g]:
                     u.up = u.up or g + 1
             return self._assemble(again - 1)
@@ -355,25 +356,27 @@ class Solid:
         p = Polygon(loops[0], [h for h in loops[1:] if len(h) > 2])
         return set() if p.is_valid and (len(tags) < 2 or 2 * p.area / p.length > 0.12) else tags      # и слишком узкие серпы между дугами туда же
 
-    def _flatten(self, lo, hi, mark):
+    def _flatten(self, lo, hi, mark, bow=None):
         """Кусок стенки → плоские грани. Перекрученный четырёхугольник делим на два треугольника."""
         out = []
         for i, (a, b) in enumerate(zip(zip(lo, lo[1:]), zip(hi, hi[1:]))):
             if a == b:
                 if a[0] != a[1]:
-                    out.append(Unit(a, a))
+                    out.append(Unit(a, a, mark=(mark[0], "still", mark[2], i) if mark else None, bow=bow if mark else None))
                 continue
             la, lb = math.dist(*a), math.dist(*b)
             m = (*mark, i) if mark else ("free",)
             if la < 1e-9 or lb < 1e-9:
                 if la > 1e-9 or lb > 1e-9:
-                    out.append(Unit(a if la > 1e-9 else a[:1], b if lb > 1e-9 else b[:1], mark=("free",)))
+                    out.append(Unit(a if la > 1e-9 else a[:1], b if lb > 1e-9 else b[:1], mark=("free",), bow=bow))
                 continue
             d = [(q[0] - p[0], q[1] - p[1]) for p, q in (a, b)]
-            if abs(d[0][0] * d[1][1] - d[0][1] * d[1][0]) / max(la, lb) < 0.004:      # низ и верх параллельны: грань плоская
-                out.append(Unit(a, b, mark=m))
+            if bow or abs(d[0][0] * d[1][1] - d[0][1] * d[1][0]) / max(la, lb) < 0.004:      # низ и верх параллельны: грань плоская
+                if mark and abs(d[0][0] * (b[0][1] - a[0][1]) - d[0][1] * (b[0][0] - a[0][0])) / la < 0.0015:
+                    m = (mark[0], "still", mark[2], i)              # едет вдоль самой себя: одна плоскость на все участки
+                out.append(Unit(a, b, mark=m, bow=bow))
             else:
-                out += [Unit(a, b[:1], mark=("free",)), Unit(a[1:], b, mark=("free",))]
+                out += [Unit(a, b[:1], mark=("free",), bow=bow), Unit(a[1:], b, mark=("free",), bow=bow)]
         return out
 
     def _tight(self):
@@ -412,7 +415,7 @@ class Solid:
                 hit = shapely.STRtree(shapely.linestrings(np.array(far))).query(shapely.points(m), predicate="dwithin", distance=TIGHT)[0]
                 bad |= {names[own[h][0]] for h in hit.tolist()}
         for g in {g for g, _ in bad}:
-            self.units[g] = [x for i, u in enumerate(self.units[g]) for x in (self._flatten(u.lo, u.hi, u.mark) if (g, i) in bad else [u])]
+            self.units[g] = [x for i, u in enumerate(self.units[g]) for x in (self._flatten(u.lo, u.hi, u.mark, u.bow) if (g, i) in bad else [u])]
             for u in self.units[g]:
                 u.up = u.up or g + 1
 
@@ -440,7 +443,7 @@ class Solid:
                     if len(chain[top + 1][c]) != 1 or users[chain[top + 1][c][0][0]]:
                         break
                     j = next((j for j in by_lo[top + 1][c] if (top + 1, j) not in done and self.units[top + 1][j].mark == u.mark
-                              and self.units[top + 1][j].post == u.post and (self.units[top + 1][j].tl is None) == (u.tl is None)), None)
+                              and (self.units[top + 1][j].post == u.post or "still" in (u.mark or ())) and (self.units[top + 1][j].tl is None) == (u.tl is None)), None)
                     if j is None:
                         break
                     top += 1
@@ -461,26 +464,35 @@ class Solid:
                 for e, _ in chain[k][c]:
                     need[self.edges[e][1]].add(k)
                     need[self.edges[e][2]].add(k)
-        posts = {}
+        posts, self.bent = {}, {}                                      # bent: боковое ребро → (r, z), если оно дуга
 
         def post(track):
-            """Боковые рёбра снизу вверх. track: [(точка, плоскость), …]."""
-            ks = [(p, k) for p, k in track if k in need[p]]
+            """Боковые рёбра снизу вверх. track: [(точка, плоскость, профиль до следующей), …]."""
+            ks = [(p, k) for p, k, _ in track if k in need[p]]
+            bows = {k: b for _, k, b in track[:-1]}
             out = []
             for a, b in zip(ks, ks[1:]):
+                same = {w for k, w in bows.items() if a[1] <= k < b[1]}
+                if a[0] != b[0] and len(same) == 1 and None not in same:
+                    self.bent[a, b] = same.pop()
                 if (a, b) not in posts:
                     posts[a, b] = len(self.edges)
-                    self.edges.append(((a[1], b[1]), a[0], b[0], None, True))
+                    self.edges.append(((a[1], b[1]), a[0], b[0], self.bent.get((a, b)), True))
                 out.append((posts[a, b], True))
             return out
         for g, top, way in stacks:
             lo, hi, u = way[0].lo, way[-1].hi, way[0]
-            left = [(x.lo[0], g + i) for i, x in enumerate(way)] + [(hi[0], top + 1)]
-            right = [(x.lo[-1], g + i) for i, x in enumerate(way)] + [(hi[-1], top + 1)]
+            left = [(x.lo[0], g + i, x.bow) for i, x in enumerate(way)] + [(hi[0], top + 1, None)]
+            right = [(x.lo[-1], g + i, x.bow) for i, x in enumerate(way)] + [(hi[-1], top + 1, None)]
             loop = [*chain[g][lo], *post(right), *[(e, not f) for e, f in reversed(chain[top + 1][hi])], *[(e, not f) for e, f in reversed(post(left))]]
             z0, z1 = self.z[g], self.z[top + 1]
+            if u.bow and "still" not in u.mark and not (len(lo) < 2 or len(hi) < 2):
+                a, b = (self.arcs.list[u.tl], self.arcs.list[way[-1].th]) if u.tl is not None else (None, None)
+                faces.append(Face("bent", [loop], base=(lo, hi, a, b, z0, z1, u.bow), z=z0))
+                self._lift(faces[-1], lo, hi, z0, z1)
+                continue
             if u.tl is None:
-                faces.append(Face("wall", [loop], base=(lo[0], lo[-1]), z=z0) if u.post else Face("slant", [loop], base=(lo, hi, None, None, z0, z1, True), z=z0))
+                faces.append(Face("wall", [loop], base=(lo[0], lo[-1]), z=z0) if lo == hi else Face("slant", [loop], base=(lo, hi, None, None, z0, z1, True), z=z0))
                 self._lift(faces[-1], lo, hi, z0, z1)
                 continue
             a, b = self.arcs.list[u.tl], self.arcs.list[way[-1].th]

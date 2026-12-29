@@ -66,7 +66,7 @@ def convert(src, out, name, tell=tell):
         pic.append([round(a, 2), round(b, 2), rings, round(b, 3) in rims])
     kinds = [f.kind for f in body.faces]
     tell(done=True, size=[round(box[2] - box[0], 2), round(box[3] - box[1], 2), round(tall, 2)], layers=len(layers), floors=len(model.floors), faces=len(body.faces),
-         bodies=len(body.bodies), volume=round(volume / 1000, 2), arcs=kinds.count("round"), slopes=sum(kinds.count(k) for k in ("slant", "cone", "ruled")), smooth=smooth,
+         bodies=len(body.bodies), volume=round(volume / 1000, 2), arcs=kinds.count("round"), slopes=sum(kinds.count(k) for k in ("slant", "cone", "ruled", "bent")), smooth=smooth,
          note=None if smooth else note, seconds=round(time.time() - t0, 1), pic=pic, box=[round(b, 2) for b in box])
 
 

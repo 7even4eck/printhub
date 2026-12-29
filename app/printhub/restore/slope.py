@@ -16,6 +16,7 @@ EVEN = 0.012            # насколько контур слоя может о
 JITTER = 0.035          # а если слайсер сильно дрожит, то вот настолько
 LOOSE = 0.05            # то же для вольной формы без рёбер
 STILL = 0.02            # меньше этого за весь участок — стенка отвесная
+ROUND = 0.03            # то же для круглого профиля: шар, лежачий цилиндр, скругление
 STEEP = 12              # за слой контур не уезжает дальше стольких его высот, иначе это ступенька
 
 
@@ -26,6 +27,16 @@ class Lines:
     nodes: np.ndarray
     bows: list
     full: bool = False              # целый круг: узлы на 0° и 180°
+
+
+def _turn(a, p, q, cx, cy, a0, a1):
+    """Угол дуги от p до q со знаком: в какую сторону, подсказывает точка контура сразу после p."""
+    i = int(np.hypot(*(a - p).T).argmin())
+    j = int(np.hypot(*(a - q).T).argmin())
+    k = (i + max(1, ((j - i) % len(a)) // 2)) % len(a)               # точка посередине дуги
+    m = math.atan2(a[k][1] - cy, a[k][0] - cx)
+    d = (a1 - a0) % (2 * math.pi)
+    return d if (m - a0) % (2 * math.pi) < d else d - 2 * math.pi
 
 
 def lines(pts, ccw=True):
@@ -48,19 +59,14 @@ def lines(pts, ccw=True):
             best += 1
         nodes.append(b[i])
         if found and abs(found[1][3]) >= 0.25:
-            bows.append(found[1][:3] if abs(found[1][3]) < 3.0 else None)
-            if bows[-1] is None:                                     # большая дуга: пополам
-                j = (i + found[0]) // 2
-                bows[-1] = found[1][:3]
-                nodes.append(b[j])
-                bows.append(found[1][:3])
+            bows.append(found[1][:3])
             i = found[0]
         else:
             bows.append(None)
             i += 1
     # короткий отрезок у конца дуги, который лежит на её же круге, — это тоже она; два куска одной дуги — одна
     i = 0
-    while i < len(nodes) and len(nodes) > 3:
+    while i < len(nodes) and len(nodes) > 2:
         m = len(nodes)
         prev, this, p, q = bows[i - 1], bows[i], nodes[i - 1], nodes[(i + 1) % m]
         ln, back = math.dist(nodes[i], q), math.dist(nodes[i], p)
@@ -76,7 +82,7 @@ def lines(pts, ccw=True):
         i = max(0, i - 1)
     # отрезки, которые продолжают друг друга
     i = 0
-    while i < len(nodes) and len(nodes) > 3:
+    while i < len(nodes) and len(nodes) > 2:
         p, q, s = nodes[i - 1], nodes[i], nodes[(i + 1) % len(nodes)]
         d = s - p
         ln = math.hypot(*d)
@@ -102,7 +108,20 @@ def lines(pts, ccw=True):
         f = p + t * d
         if abs(math.hypot(f[0] - cx, f[1] - cy) - r) < OFF and math.dist(f, nodes[i]) < 0.35 * r + 0.1:
             fixed[i] = f
-    return Lines(fixed, bows)
+    # дугу больше 140° делим точно посередине, чтобы она делилась одинаково на всех слоях
+    out, bb = [], []
+    for i in range(m):
+        out.append(fixed[i])
+        bb.append(bows[i])
+        if bows[i]:
+            cx, cy, r = bows[i]
+            q = fixed[(i + 1) % m]
+            a0, a1 = math.atan2(fixed[i][1] - cy, fixed[i][0] - cx), math.atan2(q[1] - cy, q[0] - cx)
+            turn = _turn(a, fixed[i], q, cx, cy, a0, a1)
+            if abs(turn) > 2.45:
+                out.append(np.array([cx + r * math.cos(a0 + turn / 2), cy + r * math.sin(a0 + turn / 2)]))
+                bb.append(bows[i])
+    return Lines(np.array(out), bb)
 
 
 def pair(a: Lines, b: Lines):
@@ -227,6 +246,109 @@ def polyholes(tracks):
     return tracks
 
 
+# ---------- круглый профиль ----------
+@dataclass
+class Bow:
+    """Участок, где контур едет по дуге: значения = c + w · sqrt(r² − (h − z)²). Так едут шар, лежачий цилиндр и любое скругление."""
+    r: float
+    z: float
+    c: np.ndarray
+    w: np.ndarray
+
+    def wide(self, h):
+        return np.sqrt(np.maximum(self.r ** 2 - (h - self.z) ** 2, 0.0))
+
+    def at(self, h):
+        return self.c + self.w * self.wide(h)
+
+
+def bend(z, y, old=None):
+    """Подобрать круглый профиль к участку. None — не круглый."""
+    m = int(np.ptp(y, axis=0).argmax())
+    if np.ptp(y[:, m]) < 0.15:
+        return None
+    zm = z.mean()
+
+    def solve(r, z0, snap=False):
+        """При известном круге остальное считается сразу. Отклонение — поперёк поверхности."""
+        inside = r * r - (z - z0) ** 2
+        if inside.min() < -(0.02 * r + 0.03) ** 2:
+            return None
+        g = np.sqrt(np.maximum(inside, 0))
+        gm = g.mean()
+        den = ((g - gm) ** 2).sum()
+        if den < 1e-9:
+            return None
+        w = ((g - gm)[:, None] * (y - y.mean(0))).sum(0) / den
+        w[np.abs(w) * np.ptp(g) < 0.012] = 0
+        if snap:
+            near = np.abs(np.abs(w) - 1) < 0.05
+            w[near] = np.sign(w[near])
+        c = (y - g[:, None] * w).mean(0)
+        slope = np.abs(w) * (np.abs(z - z0) / np.maximum(g, 0.02 * r))[:, None]
+        d = (y - c - g[:, None] * w) / np.sqrt(1 + slope ** 2)
+        return Bow(r, z0, c, w), d
+    starts = [(old.r, old.z)] if old else []
+    u, v = z - zm, y[:, m] - y[:, m].mean()
+    for A, get in ((np.column_stack([2 * u, 2 * v, np.ones(len(u))]), lambda q: (q[2] + q[0] ** 2 + q[1] ** 2, q[0])),
+                   (np.column_stack([v * v, v, u, np.ones(len(u))]), None)):
+        try:
+            q = np.linalg.lstsq(A, u * u + v * v if get else -u * u, rcond=None)[0]
+        except np.linalg.LinAlgError:
+            continue
+        if get:
+            r2, z0 = get(q)
+        elif q[0] > 1e-6:                                            # эллипс: u² + a·v² + b·v + c·u + d = 0
+            z0 = -q[2] / 2
+            r2 = z0 ** 2 + q[1] ** 2 / (4 * q[0]) - q[3]
+        else:
+            continue
+        if 0.04 < r2 < 4e6:
+            starts.append((math.sqrt(r2), z0 + zm))
+    best = None
+    for r, z0 in starts:
+        for snap in (True, False):
+            p, got = np.array([r, z0]), solve(r, z0, snap)
+            if not got:                                              # край профиля вышел за круг: чуть увеличим
+                p[0] = np.abs(z - z0).max() + 1e-3
+                got = solve(*p, snap)
+            if not got:
+                continue
+            for _ in range(12):
+                e = got[1].ravel()
+                J = []
+                for i in (0, 1):
+                    q = p.copy()
+                    q[i] += 1e-4 * (1 + abs(p[0]))
+                    t = solve(*q, snap)
+                    if not t:
+                        break
+                    J.append((t[1].ravel() - e) / (q[i] - p[i]))
+                if len(J) < 2:
+                    break
+                J = np.array(J).T
+                step = np.linalg.lstsq(J.T @ J + 1e-9 * np.eye(2), -J.T @ e, rcond=None)[0]
+                k = 1.0
+                while k > 0.05:
+                    t = solve(*(p + k * step), snap) if (p + k * step)[0] > 0.1 else None
+                    if t and (t[1] ** 2).sum() < (e ** 2).sum():
+                        break
+                    k /= 2
+                else:
+                    break
+                p, got = p + k * step, t
+                if np.abs(k * step).max() < 1e-5:
+                    break
+            err = np.abs(got[1]).max()
+            if err <= ROUND and (best is None or err < best[0] - (0 if best[2] == snap else 0.012 if best[2] else -0.012)):
+                best = err, got[0], snap
+    if not best or best[1].r > 1500:
+        return None
+    b = best[1]
+    b.r, b.z = float(b.r), float(b.z)
+    return b
+
+
 # ---------- трубка с наклонами ----------
 class Tube:
     """Контур, который знает себя на любой высоте своего участка."""
@@ -345,46 +467,111 @@ class Tube:
                     step = max(1, step // 4)
                 else:
                     break
-            parts.append((a, b, *best[:2]))
+            bow = None
+            if n - a >= 6 and b < n:                                 # прямая кончилась: может, профиль круглый
+                t, step = min(n, max(a + 6, b + 2)), 4
+                bow = bend(z[a:t], sig[a:t])
+                while bow and t < n:
+                    u = min(n, t + step)
+                    more = bend(z[a:u], sig[a:u], bow)
+                    if more:
+                        t, bow, step = u, more, step * 2
+                    elif step > 1:
+                        step = max(1, step // 4)
+                    else:
+                        break
+                if bow and t - a > 1.6 * (b - a):
+                    b = t
+                else:
+                    bow = None
+            parts.append((a, b, bow) if bow else (a, b, *best[:2]))
             a = b
+        flat = lambda p: len(p) == 4
         if len(parts) > 1 and parts[-1][1] - parts[-1][0] == 1:      # одинокий последний слой: наклон от предыдущего
-            a, b, _, _ = parts[-1]
+            a, b = parts[-1][:2]
             k = (sig[a] - sig[a - 1]) / (z[a] - z[a - 1])
             parts[-1] = (a, b, k, sig[a] - k * z[a])
         if len(parts) > 1 and parts[0][1] - parts[0][0] == 1:
             k = (sig[1] - sig[0]) / (z[1] - z[0])
             parts[0] = (0, 1, k, sig[0] - k * z[0])
-        at = lambda p, h: p[2] * h + p[3]
-        kn = [(self.z0, at(parts[0], self.z0))]
+        at = lambda p, h: p[2] * h + p[3] if flat(p) else p[2].at(h)
+        # отвесная стенка точнее скругления: скругление подвигаем к ней вплотную
+        for i, p in enumerate(parts):
+            if flat(p):
+                continue
+            for j, end in ((i - 1, p[2].z), (i + 1, p[2].z)):
+                if 0 <= j < len(parts) and flat(parts[j]) and not parts[j][2].any():
+                    d = parts[j][3] - (p[2].c + p[2].w * p[2].r)      # касание в самом широком месте профиля
+                    if np.abs(d).max() < 0.04:
+                        p[2].c = p[2].c + d
+                        break
+        self.segs, z0, v0 = [], self.z0, at(parts[0], self.z0)
+
+        def add(p, z1, v1):
+            nonlocal z0, v0
+            if z1 - z0 > 1e-4:
+                self.segs.append([round(float(z0), 4), round(float(z1), 4), v0, v1, None if flat(p) else p[2]])
+            z0, v0 = z1, v1
         for p, q in zip(parts, parts[1:]):
             lo, hi = z[p[1] - 1], z[q[0]]
-            dk, dc = p[2] - q[2], p[3] - q[3]
-            best = float(np.clip(-(dk * dc).sum() / max((dk ** 2).sum(), 1e-12), lo, hi))
-            mid = self.bounds[p[1]]                              # лучше ровно на границе слоёв
-            if np.abs(at(p, mid) - at(q, mid)).max() < 0.03 or abs(best - mid) < 0.02:
-                best = mid
-            else:
-                best = round(best, 2)
+            mid = min(self.bounds, key=lambda h: abs(h - (lo + hi) / 2))                            # лучше ровно на границе слоёв
+            tries = [mid, *np.linspace(lo, hi, 13)]
+            gap = [np.abs(at(p, h) - at(q, h)).max() for h in tries]
+            best = float(mid if gap[0] < 0.03 or gap[0] < min(gap) + 0.004 else round(tries[int(np.argmin(gap))], 2))
+            if not lo - 1e-6 <= best <= hi + 1e-6:
+                best = float(lo + hi) / 2
             u, v = at(p, best), at(q, best)
-            if np.abs(u - v).max() < 0.08:
-                kn.append((best, u if not p[2].any() else v if not q[2].any() else (u + v) / 2))
+            off = np.abs(u - v).max()
+            if flat(p) and flat(q) and off < 0.08:
+                add(p, best, u if not p[2].any() else v if not q[2].any() else (u + v) / 2)
+            elif flat(p) != flat(q) and off < 0.08:                   # поверхность точная, прямой участок подстроится
+                add(p, best, v if flat(p) else u)
+            elif off < 0.002:
+                add(p, best, u)
             else:                                                    # излом между слоями
-                kn += [(lo, at(p, lo)), (hi, at(q, hi))]
-        kn.append((self.z1, at(parts[-1], self.z1)))
-        self.knots, self.sig = [], []
-        for h, s in kn:
-            if self.knots and h - self.knots[-1] < 1e-4:
-                continue
-            self.knots.append(round(float(h), 4))
-            self.sig.append(s)
+                t0, t1 = (lo, hi) if off >= 0.08 else (best - 0.15 * (hi - lo), best + 0.15 * (hi - lo))
+                add(p, t0, at(p, t0))
+                add((0, 0, 0, 0), t1, at(q, t1))
+        add(parts[-1], self.z1, at(parts[-1], self.z1))
         self.ends = [at(parts[0], z[0]), at(parts[-1], z[-1])]
+        self._split()
+
+    def _split(self):
+        """Круглый профиль делим в самом широком месте: выше и ниже него контур едет в одну сторону."""
+        out = []
+        for s in self.segs:
+            b = s[4]
+            if b and s[0] + 1e-3 < b.z < s[1] - 1e-3:
+                m, v = round(b.z, 4), b.at(b.z)
+                out += [[s[0], m, s[2], v, b], [m, s[1], v, s[3], b]]
+            else:
+                out.append(s)
+        self.segs = out
+
+    @property
+    def knots(self):
+        """Высоты плоскостей: концы участков, а на круглом профиле ещё и частые промежуточные, для гладкой сетки."""
+        if self.free:
+            return self._knots
+        out = [self.segs[0][0]]
+        for z0, z1, _, _, b in self.segs:
+            if b:
+                t0, t1 = (math.asin(max(-1, min(1, (h - b.z) / b.r))) for h in (z0, z1))
+                n = max(1, math.ceil((t1 - t0) / (2 * math.acos(max(0.9, 1 - 0.004 / b.r)))))
+                out += [round(b.z + b.r * math.sin(t0 + (t1 - t0) * i / n), 4) for i in range(1, n)]
+            out.append(z1)
+        return out
+
+    @knots.setter
+    def knots(self, v):
+        self._knots = v
 
     def settle(self, lines, reach):
         """Низ трубки, который почти совпал с тем, что под ним, кладём точно туда."""
         if self.free or not len(lines) or self.shape.full:
             return
         n = 2 * len(self.shape.nodes)
-        s = self.sig[0].copy()
+        s = self.segs[0][2].copy()
         p = s[:n].reshape(-1, 2)
         spots = shapely.get_coordinates(list(lines))
         for i, c in enumerate(p):
@@ -398,23 +585,54 @@ class Tube:
                 ln = lines[int(d.argmin())]
                 p[i] = ln.interpolate(ln.project(q)).coords[0]
         s[:n] = p.ravel()
-        self.sig[0] = s
+        if self.segs[0][4] is None:                                  # круглую поверхность не портим
+            self.segs[0][2] = s
 
     def blunt(self, top):
         """Конец не вытягиваем за последний слой: там стенка уже соседняя."""
         if self.free:
             return
-        k = -1 if top else 0
-        h = float(self.mids[k])
-        self.sig[k] = self.ends[k]
-        inner = [(a, s) for a, s in zip(self.knots, self.sig) if (a < h - 1e-4 if top else a > h + 1e-4)]
-        edge = [(round(h, 4), self.ends[k]), (self.knots[k], self.ends[k])]
-        both = inner + edge if top else edge[::-1] + inner
-        self.knots, self.sig = [a for a, _ in both], [s for _, s in both]
+        h, v = float(self.mids[-1 if top else 0]), self.ends[-1 if top else 0]
+        if top:
+            self.segs = [x for x in self.segs if x[0] < h - 1e-4]
+            self.segs[-1][1], self.segs[-1][3] = round(h, 4), v
+            self.segs.append([round(h, 4), self.z1, v, v, None])
+        else:
+            self.segs = [x for x in self.segs if x[1] > h + 1e-4]
+            self.segs[0][0], self.segs[0][2] = round(h, 4), v
+            self.segs.insert(0, [self.z0, round(h, 4), v, v, None])
+
+    def tip(self, top, free, step):
+        """Макушка круглого профиля. Последний слой бывает выше неё или чуть не доходит: если рядом никого, кончаем точно на макушке."""
+        if self.free or self.segs[-1 if top else 0][4] is None:
+            return
+        s = self.segs[-1 if top else 0]
+        b, way = s[4], 1 if top else -1
+        end = self.z1 if top else self.z0
+        n = 2 * len(self.shape.nodes)
+        ball = np.abs(b.c[n + 2::3]).max(initial=0) < 0.1 and self.shape.full
+        d = (end - b.z) * way - b.r
+        if not ball and 1e-4 < d < 0.6 * step:                       # скругление кончается ровно на плоскости верха
+            b.r, b.c = b.r + d, b.c - b.w * d
+        pole = round(b.z + way * math.sqrt(max(b.r ** 2 - (0.0009 if ball else 0.0144), 0)), 4)
+        over = (end - pole) * way                                    # больше нуля — слой вылез за макушку
+        i, j = (1, 3) if top else (0, 2)
+        if (pole - s[0 if top else 1]) * way < 0.01:
+            return
+        if over > 1e-4 or free and ball and over > -0.8 * step and (top or pole >= 0):
+            s[i], s[j] = pole, b.at(pole)
+            if free:
+                if top:
+                    self.z1 = pole
+                else:
+                    self.z0 = pole
+            else:
+                rest = [pole, end, s[j], s[j], None] if top else [end, pole, s[j], s[j], None]
+                self.segs.insert(len(self.segs) if top else 0, rest)
 
     def piece(self, h):
         """Номер участка, в который попадает высота."""
-        return max(0, min(len(self.knots) - 2, int(np.searchsorted(self.knots, h + 1e-6)) - 1))
+        return next((i for i, s in enumerate(self.segs) if h < s[1] - 1e-6), len(self.segs) - 1)
 
     def at(self, h, arcs):
         """Контур на высоте h: [(точки, номер дуги или None), …]. У вольной формы один кусок без дуг."""
@@ -429,8 +647,9 @@ class Tube:
             q = clean([key(c) for c in p])
             return [([*q, q[0]], None)]
         i = self.piece(h)
-        t = (h - self.knots[i]) / (self.knots[i + 1] - self.knots[i])
-        s = self.sig[i] * (1 - t) + self.sig[i + 1] * t
+        a, b, u, v, bow = self.segs[i]
+        t = (h - a) / (b - a)
+        s = bow.at(h) if bow and 1e-6 < t < 1 - 1e-6 else u * (1 - t) + v * t
         n = len(self.shape.nodes)
         bows = {}
         for m, j in enumerate(self.bowed):
@@ -466,13 +685,14 @@ class Tube:
             self._count = {}
         if j not in self._count:
             m, n = self.bowed.index(j), len(self.shape.nodes)
-            r = max(s[2 * n + 3 * m + 2] for s in self.sig)
+            r = max(x[2 * n + 3 * m + 2] for s in self.segs for x in s[2:4])
             if self.shape.full:
                 da = math.pi
             else:
-                p = self.sig[0][2 * j:2 * j + 2]
-                q = self.sig[0][2 * ((j + 1) % n):2 * ((j + 1) % n) + 2]
-                da = 2 * math.asin(min(1, math.dist(p, q) / 2 / max(self.sig[0][2 * n + 3 * m + 2], 1e-3)))
+                da = 0.0
+                for x in (self.segs[0][2], self.segs[-1][3]):
+                    p, q = x[2 * j:2 * j + 2], x[2 * ((j + 1) % n):2 * ((j + 1) % n) + 2]
+                    da = max(da, 2 * math.asin(min(1, math.dist(p, q) / 2 / max(x[2 * n + 3 * m + 2], 1e-3))))
             self._count[j] = max(3, math.ceil(max(da, 0.3) / (2 * math.acos(max(0.5, 1 - 0.003 / max(r, 0.05))))))
         return self._count[j]
 

@@ -23,6 +23,7 @@ class Edge:
     hi: list
     tl: int = None                  # номер дуги, None — прямые отрезки
     th: int = None
+    bow: tuple = None               # (r, z): на этом участке контур едет по дуге в высоту, см. slope.Bow
     mark: tuple = None              # (трубка, участок по высоте, номер куска): одинаковые метки соседних этажей — одна грань
 
 
@@ -130,7 +131,7 @@ def outline(layer) -> MultiPolygon:
     for p, w in sorted(loose, key=lambda r: -r[0].area):
         if not _beside(p, sure, w):
             rings.append((p, w))
-            sure.append(p)
+        sure.append(p)                                               # и отброшенные тоже: за второй стенкой идёт третья
     rings.sort(key=lambda r: -r[0].area)
     polys = [p for p, _ in rings]
     tree = shapely.STRtree(polys) if polys else None
@@ -399,7 +400,7 @@ def _tubes(layers, todo, plain, smooth, progress):
         z = layers[i - 1].z if i else 0.0
         base.append(z if lay.z - z <= lay.height * 1.6 or not i else round(lay.z - lay.height, 4))
     tops = [lay.z for lay in layers]
-    arcs, tubes, under, owner = Arcs(), [], {}, []
+    arcs, tubes, under, owner, sizes = Arcs(), [], {}, [], []
 
     def below(z):
         """Линии всех контуров, что подходят к высоте z снизу."""
@@ -434,8 +435,25 @@ def _tubes(layers, todo, plain, smooth, progress):
             if plain.get(num, 0) < 2:
                 one = arcs.round(settle(arcs.circles(one), below(z), arcs))
             tubes.append(Post(one.geoms[0].exterior, z, tops[i + b - 1], t.hole, arcs))
+        if len(tubes) > len(owner):
+            b = np.array([r.bounds for r in t.rings])
+            sizes += [(*b[:, :2].min(0), *b[:, 2:].max(0))] * (len(tubes) - len(owner))
         owner += [num] * (len(tubes) - len(owner))
     _blunt([t for t in tubes if not isinstance(t, Post)], tubes, arcs)
+    step = max(lay.height for lay in layers)
+    boxes = {id(t): b for t, b in zip(tubes, sizes)}
+    for t in tubes:
+        if not isinstance(t, Post):
+            for top, z in ((False, t.z0), (True, t.z1)):
+                if t.free:
+                    continue
+                x0, y0, x1, y1 = boxes[id(t)]
+                free = True                                          # рядом никто не проходит, не начинается и не кончается на этой же высоте
+                for u in tubes:
+                    if u is not t and u.z0 < z + 1e-6 and u.z1 > z - 1e-6:
+                        a = boxes[id(u)]
+                        free = free and (a[0] > x1 or a[2] < x0 or a[1] > y1 or a[3] < y0)
+                t.tip(top, free, step)
     return Model(_cut(tubes, arcs), arcs, tubes), owner
 
 
@@ -489,6 +507,8 @@ def _cut(tubes, arcs):
                 rings.append(Ring([Edge(p, p, g, g) for p, g in lo], t.hole, tube=n))
             else:
                 part = t.piece((z0 + z1) / 2)
-                rings.append(Ring([Edge(p, q, g, h, (n, part, k)) for k, ((p, g), (q, h)) in enumerate(zip(lo, hi))], t.hole, tube=n))
+                b = t.segs[part][4]
+                b = b and (b.r, b.z)
+                rings.append(Ring([Edge(p, q, g, h, b, (n, part, k)) for k, ((p, g), (q, h)) in enumerate(zip(lo, hi))], t.hole, tube=n))
         out.append(Floor(z0, z1, rings))
     return out

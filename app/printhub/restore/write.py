@@ -59,6 +59,66 @@ def step(solid, path, name):
         Z, X = (0, 0, 1), (1, 0, 0)
         curve = {}
 
+        def wide(z, r, h):
+            return math.sqrt(max(r * r - (z - h) ** 2, 0.0))
+
+        def rise(a, b, z0, z1, r, h):
+            """Боковое ребро круглого профиля: дуга или кусок эллипса в отвесной плоскости, снизу вверх."""
+            g0, g1, ln = wide(z0, r, h), wide(z1, r, h), math.dist(a, b)
+            if abs(g1 - g0) < 1e-4:
+                return add(f"LINE('',{point(*a, z0)},{add(f'VECTOR({chr(39) * 2},{direction(b[0] - a[0], b[1] - a[1], z1 - z0)},1.)')})")
+            s = 1 if g1 > g0 else -1                                 # u — туда, куда профиль выпуклый
+            ux, uy, k = s * (b[0] - a[0]) / ln, s * (b[1] - a[1]) / ln, ln / abs(g1 - g0)
+            place = (a[0] + b[0] - ux * k * (g0 + g1)) / 2, (a[1] + b[1] - uy * k * (g0 + g1)) / 2, h
+            f = frame(*place, (uy, -ux, 0), (ux, uy, 0))
+            return add(f"CIRCLE('',{f},{num(r)})") if abs(k - 1) * r < 0.004 else add(f"ELLIPSE('',{f},{num(k * r)},{num(r)})")
+
+        def bent(lo, hi, a, b, z0, z1, bow):
+            """Грань круглого профиля: (поверхность, совпадает ли её сторона со стороной детали)."""
+            r, h = bow
+            g0, g1 = wide(z0, r, h), wide(z1, r, h)
+            dg = g1 - g0
+            if a is None and abs(dg) > 1e-4:                         # отрезок едет вбок: лежачий цилиндр
+                tx, ty = max(((q[0] - p[0], q[1] - p[1]) for p, q in ((lo[0], lo[-1]), (hi[0], hi[-1]))), key=lambda v: math.hypot(*v))
+                ln = math.hypot(tx, ty)
+                tx, ty = tx / ln, ty / ln
+                nx, ny = ty, -tx                                     # наружу
+                d0, d1 = (sum(p[0] * nx + p[1] * ny for p in (q[0], q[-1])) / 2 for q in (lo, hi))
+                w = (d1 - d0) / dg
+                if abs(abs(w) - 1) * r < 0.004:
+                    w = 1 if w > 0 else -1
+                    d = (d0 + d1 - w * (g0 + g1)) / 2
+                    al = lo[0][0] * tx + lo[0][1] * ty
+                    return add(f"CYLINDRICAL_SURFACE('',{frame(nx * d + tx * al, ny * d + ty * al, h, (tx, ty, 0), Z)},{num(r)})"), w > 0
+            if a is not None and math.dist(a[:2], b[:2]) < 0.003 and abs(dg) > 1e-4:
+                ccw = (lo[0][0] - a[0]) * (lo[1][1] - a[1]) - (lo[0][1] - a[1]) * (lo[1][0] - a[0]) > 0
+                w = (b[2] - a[2]) / dg
+                same = all(abs((p[0] - a[0]) * (q[1] - a[1]) - (p[1] - a[1]) * (q[0] - a[0])) / max(a[2], b[2]) < 0.004 for p, q in ((lo[0], hi[0]), (lo[-1], hi[-1])))
+                if same and abs(abs(w) - 1) * r < 0.004:
+                    w = 1 if w > 0 else -1
+                    big = (a[2] + b[2] - w * (g0 + g1)) / 2
+                    f = frame(a[0], a[1], h, Z, X)
+                    if w > 0 and abs(big) < 0.004:
+                        return add(f"SPHERICAL_SURFACE('',{f},{num(r)})"), ccw
+                    if big > r + 0.01:
+                        return add(f"TOROIDAL_SURFACE('',{f},{num(big)},{num(r)})"), ccw == (w > 0)
+            t0, t1 = (math.asin(max(-1.0, min(1.0, (z - h) / r))) for z in (z0, z1))
+            m = math.cos((t1 - t0) / 2)
+            gm, zm = r * math.cos((t0 + t1) / 2) / m, h + r * math.sin((t0 + t1) / 2) / m
+            k = (gm - g0) / dg if abs(dg) > 1e-4 else 0.5
+            if a is None:
+                rows = [[(*p, 1.0), (*q, 1.0)] for p, q in ((lo[0], hi[0]), (lo[-1], hi[-1]))]
+                u = "1", "(2,2)", "(0.,1.)"
+            else:
+                rows, n = poles([(a, lo), (b, hi)])
+                u = "2", "(" + ",".join(["3", *["2"] * (n - 1), "3"]) + ")", "(" + ",".join(f"{i}." for i in range(n + 1)) + ")"
+            net, weights = [], []
+            for (x0, y0, w0), (x1, y1, w1) in rows:
+                net.append(refs([point(x0, y0, z0), point(x0 + (x1 - x0) * k, y0 + (y1 - y0) * k, zm), point(x1, y1, z1)]))
+                weights.append(refs([f"{v:.12f}" for v in (w0, (w0 + w1) / 2 * m, w1)]))
+            return add(f"(BOUNDED_SURFACE()B_SPLINE_SURFACE({u[0]},2,{refs(net)},.UNSPECIFIED.,.F.,.F.,.F.)B_SPLINE_SURFACE_WITH_KNOTS({u[1]},(3,3),{u[2]},(0.,1.),.UNSPECIFIED.)"
+                       f"GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_SURFACE({refs(weights)})REPRESENTATION_ITEM('')SURFACE())"), True
+
         def edge(i):
             if i in curve:
                 return curve[i]
@@ -66,7 +126,7 @@ def step(solid, path, name):
             if isinstance(k, tuple):                                   # боковое
                 v0, v1 = vertex(a, k[0]), vertex(b, k[1])
                 way = direction(b[0] - a[0], b[1] - a[1], solid.z[k[1]] - solid.z[k[0]])
-                line = add(f"LINE('',{point(*a, solid.z[k[0]])},{add(f'VECTOR({chr(39) * 2},{way},1.)')})")
+                line = rise(a, b, solid.z[k[0]], solid.z[k[1]], *tag) if tag else add(f"LINE('',{point(*a, solid.z[k[0]])},{add(f'VECTOR({chr(39) * 2},{way},1.)')})")
                 curve[i] = add(f"EDGE_CURVE('',{v0},{v1},{line},.T.)")
             elif tag is None:
                 line = add(f"LINE('',{point(*a, solid.z[k])},{add(f'VECTOR({chr(39) * 2},{direction(b[0] - a[0], b[1] - a[1], 0)},1.)')})")
@@ -77,25 +137,30 @@ def step(solid, path, name):
                 curve[i] = add(f"EDGE_CURVE('',{vertex(a, k)},{vertex(b, k)},{c},{'.T.' if ccw else '.F.'})")
             return curve[i]
 
-        def ruled(lo, hi, a, b, z0, z1, _):
-            """Поверхность, натянутая между двумя дугами."""
+        def poles(arcs):
+            """Опорные точки дуг: [[(x, y, вес) для каждой дуги], …] и число кусков."""
             def turn(p, c):
                 a0, a1 = (math.atan2(q[1] - c[1], q[0] - c[0]) for q in (p[0], p[-1]))
                 m = math.atan2(p[1][1] - c[1], p[1][0] - c[0])
                 d = (a1 - a0) % (2 * math.pi)
                 return a0, d if (m - a0) % (2 * math.pi) < math.pi else d - 2 * math.pi
-            arcs = [(c, z, *turn(p, c)) for p, c, z in ((lo, a, z0), (hi, b, z1))]
-            n = max(1, math.ceil(max(abs(x[3]) for x in arcs) / 1.6))
-            rows, weights = [], []
+            arcs = [(c, *turn(p, c)) for c, p in arcs]
+            n = max(1, math.ceil(max(abs(x[2]) for x in arcs) / 1.6))
+            rows = []
             for i in range(2 * n + 1):
-                row, ww = [], []
-                for (cx, cy, r), z, a0, da in arcs:
+                row = []
+                for (cx, cy, r), a0, da in arcs:
                     w = math.cos(da / n / 2) if i % 2 else 1.0
                     t = a0 + da * i / (2 * n)
-                    row.append(point(cx + r / w * math.cos(t), cy + r / w * math.sin(t), z))
-                    ww.append(f"{w:.12f}")
-                rows.append(refs(row))
-                weights.append(refs(ww))
+                    row.append((cx + r / w * math.cos(t), cy + r / w * math.sin(t), w))
+                rows.append(row)
+            return rows, n
+
+        def ruled(lo, hi, a, b, z0, z1, _):
+            """Поверхность, натянутая между двумя дугами."""
+            rows, n = poles([(a, lo), (b, hi)])
+            weights = [refs([f"{w:.12f}" for _, _, w in row]) for row in rows]
+            rows = [refs([point(x, y, z) for (x, y, _), z in zip(row, (z0, z1))]) for row in rows]
             many = ",".join(["3", *["2"] * (n - 1), "3"])
             return add(f"(BOUNDED_SURFACE()B_SPLINE_SURFACE(2,1,{refs(rows)},.UNSPECIFIED.,.F.,.F.,.F.)B_SPLINE_SURFACE_WITH_KNOTS(({many}),(2,2),"
                        f"({','.join(f'{i}.' for i in range(n + 1))}),(0.,1.),.UNSPECIFIED.)GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_SURFACE({refs(weights)})REPRESENTATION_ITEM('')SURFACE())")
@@ -123,6 +188,9 @@ def step(solid, path, name):
                 axis, small, z = (Z, r0, z0) if r1 > r0 else ((0, 0, -1), r1, z1)
                 surf = add(f"CONICAL_SURFACE('',{frame(cx, cy, z, axis, X)},{num(small)},{math.atan2(abs(r1 - r0), z1 - z0):.12f})")
                 same = ".T." if convex else ".F."
+            elif fc.kind == "bent":
+                surf, good = bent(*fc.base)
+                same = ".T." if good else ".F."
             elif fc.kind == "ruled":
                 surf = ruled(*fc.base)
             else:
