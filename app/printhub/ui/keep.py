@@ -1,20 +1,15 @@
 """Запечатанный листок: открывается только своими словами. Ключ получается из слов, а самих слов здесь нет."""
-import asyncio
 import base64
 import hashlib
-import logging
 import re
 import struct
-import time
 import zlib
 
-import flet as ft
 from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
-log = logging.getLogger("printhub.ui")
 SMALL = {"ну", "же", "ка", "а", "и", "уже", "мой", "эй", "нам", "все", "что", "ж", "так", "вот", "пожалуйста"}       # словечки, которые ничего не меняют
-SLOT, TAPS = 40, 11
+SLOT = 40
 
 
 def _key(words: str, salt: bytes) -> bytes:
@@ -47,71 +42,3 @@ def unseal(data: bytes, words: str) -> str | None:
             except (InvalidToken, ValueError):
                 return None
     return None
-
-
-class Keep:
-    def __init__(self, app):
-        self.app, self.page = app, app.page
-        self.taps, self.last = 0, 0.0
-
-    def tap(self, _=None):
-        """Нажатия считаются подряд: замешкался на три секунды — сначала."""
-        now = time.time()
-        self.taps = self.taps + 1 if now - self.last < 3 else 1
-        self.last = now
-        if self.taps >= TAPS:
-            self.taps = 0
-            self.open()
-
-    def open(self):
-        app, p = self.app, self.app.pal
-        found, busy = {"text": ""}, {"on": False}
-        note = ft.Text("", size=14, color=p["muted"])
-        field = ft.TextField(hint_text="Слова", autofocus=True, width=400, border_radius=min(12, p["radius"]), on_submit=lambda e: self.page.run_task(answer))
-        ok = ft.FilledButton("Открыть", on_click=lambda e: self.page.run_task(answer))
-        ready = ft.Row([ft.OutlinedButton("Скопировать ещё раз", icon=ft.Icons.CONTENT_COPY_ROUNDED, on_click=lambda e: self.page.run_task(copy)),
-                        ft.FilledButton("Сохранить файлом", icon=ft.Icons.SAVE_ALT, on_click=lambda e: self.page.run_task(save))], wrap=True, spacing=8, visible=False)
-
-        async def copy():
-            try:
-                await app.clipboard.set(found["text"])
-                note.value = "Скопировано. Вставь в новый чат, и продолжим с того же места."
-            except Exception as e:
-                log.warning("Буфер обмена недоступен: %s", e)
-                note.value = "Буфер обмена занят. Сохрани файлом."
-            self.page.update()
-
-        async def save():
-            path = await app.file_picker.save_file(dialog_title="Куда сохранить", file_name="PrintHub_rezerv.txt", allowed_extensions=["txt"])
-            if not path:
-                return
-            path += "" if path.lower().endswith(".txt") else ".txt"
-            try:
-                with open(path, "w", encoding="utf-8-sig") as f:
-                    f.write(found["text"])
-                note.value = f"Сохранено: {path}"
-            except OSError as e:
-                note.value = f"Не удалось сохранить: {e}"
-            self.page.update()
-
-        async def answer():
-            words = (field.value or "").strip()
-            if not words or busy["on"]:
-                return
-            busy["on"], field.value, note.value = True, "", "Смотрю…"
-            self.page.update()
-            try:
-                from .keep_data import DATA
-                text = await asyncio.to_thread(unseal, base64.b85decode(DATA), words)
-            except Exception as e:                                                # сами слова в лог не пишем
-                log.warning("Листок не открылся: %s", type(e).__name__)
-                text = None
-            busy["on"] = False
-            if not text:
-                note.value = "Нет, не те слова."
-                self.page.update()
-                return
-            found["text"], ready.visible, field.visible, ok.visible = text, True, False, False
-            await copy()
-        self.page.show_dialog(app._dialog("Скажи нужные слова", ft.Column([field, note, ready], tight=True, spacing=12, width=400),
-                                          [ft.TextButton("Закрыть", on_click=lambda e: app.close()), ok]))

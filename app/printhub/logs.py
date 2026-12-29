@@ -12,13 +12,16 @@ from . import VERSION
 from .paths import logs_dir, data_dir, is_portable
 
 
+RECORD = "%(asctime)s %(levelname)-7s %(name)s: %(message)s"
+
+
 def setup_logging():
     root = logging.getLogger("printhub")
     if root.handlers:
         return
     root.setLevel(logging.DEBUG)
     fh = RotatingFileHandler(logs_dir() / "printhub.log", maxBytes=1_000_000, backupCount=5, encoding="utf-8")
-    fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)-7s %(name)s: %(message)s"))
+    fh.setFormatter(logging.Formatter(RECORD))
     root.addHandler(fh)
     sh = logging.StreamHandler()
     sh.setLevel(logging.INFO)
