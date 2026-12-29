@@ -1,24 +1,24 @@
-"""Консоль: журнал программы вживую и несколько простых команд. Открывается 11 нажатиями на логотип в «О приложении»."""
+"""Журнал программы вживую и строка команд. Живёт в разделе «Журнал» окна «О приложении»."""
 import asyncio
 import base64
 import logging
-import time
 from collections import deque
+from datetime import datetime
 
 import flet as ft
 
 from .. import VERSION
-from ..logs import RECORD, logs_dir
+from ..logs import RECORD, Anonymizer, export_logs, logs_dir
 from .keep import unseal
 
 log = logging.getLogger("printhub.ui")
-TAPS, LINES, TAIL = 11, 600, 250
+LINES, TAIL = 600, 250
 BACK, TEXT, DIM, GREEN, WARN, BAD = "#0E1210", "#C6CFC9", "#7D8781", "#3DDC84", "#F0B35A", "#FF7A6B"
 MONO, FALLBACK = "Consolas", ["Cascadia Mono", "DejaVu Sans Mono", "Courier New", "monospace"]
 STATES = {"offline": "не в сети", "idle": "свободен", "heat": "греется", "print": "печатает", "pause": "пауза", "error": "ошибка",
           "done": "готово", "cool": "остывает", "ready": "можно снимать"}
 HELP = [("help", "этот список"), ("printers", "принтеры и их состояние"), ("log [N]", "последние N строк журнала"), ("errors", "только предупреждения и ошибки"),
-        ("version", "версия программы"), ("copy", "скопировать всё с экрана"), ("save", "сохранить в файл"), ("clear", "очистить экран"), ("exit", "закрыть")]
+        ("version", "версия программы"), ("copy", "скопировать всё с экрана"), ("save", "выгрузить логи"), ("clear", "очистить экран")]
 
 
 class _Feed(logging.Handler):
@@ -55,44 +55,32 @@ def _tail(n):
 class Terminal:
     def __init__(self, app):
         self.app, self.page = app, app.page
-        self.taps, self.last = 0, 0.0
-        self.alive = False
+        self.alive, self.busy, self.text, self.stick = False, False, "", True
+        self.feed = _Feed()
+        self.hide = ft.Checkbox(label="Скрыть личные данные", value=True, width=230, tooltip="IP, MAC, имена принтеров и файлов. Для копирования и выгрузки")
 
-    def tap(self, _=None):
-        """Нажатия считаются подряд: замешкался на три секунды — сначала."""
-        now = time.time()
-        self.taps = self.taps + 1 if now - self.last < 3 else 1
-        self.last = now
-        if self.taps >= TAPS:
-            self.taps = 0
-            self.open()
-
-    # ---------- окно ----------
-    def open(self):
-        app = self.app
-        self.alive, self.busy, self.text, self.stick = True, False, "", True
-        w, h = app.win
-        self.style = ft.TextStyle(font_family=MONO, font_family_fallback=FALLBACK, size=13, height=1.35)
-        self.out = ft.ListView([], expand=True, spacing=0, on_scroll=self._scrolled, scroll_interval=100, padding=ft.Padding(14, 12, 14, 6))
-        self.field = ft.TextField(border=ft.InputBorder.NONE, autofocus=True, expand=True, dense=True, content_padding=ft.Padding(0, 6, 0, 6), cursor_color=GREEN,
+    def view(self, height):
+        """Поле журнала и строка команд под ним."""
+        self.style = ft.TextStyle(font_family=MONO, font_family_fallback=FALLBACK, size=12.5, height=1.35)
+        self.out = ft.ListView([], expand=True, spacing=0, on_scroll=self._scrolled, scroll_interval=100, padding=ft.Padding(12, 10, 12, 6))
+        self.field = ft.TextField(border=ft.InputBorder.NONE, autofocus=True, expand=True, dense=True, content_padding=ft.Padding(0, 6, 0, 6), cursor_color=GREEN, hint_text="Команда, например help",
+                                  hint_style=ft.TextStyle(font_family=MONO, font_family_fallback=FALLBACK, size=12.5, color="#56605A"),
                                   text_style=self.style, color=TEXT, enable_suggestions=False, autocorrect=False, on_submit=lambda e: self.page.run_task(self._enter))
         prompt = ft.Row([ft.Text("printhub>", style=self.style, color=GREEN), self.field], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER)
-        close = ft.IconButton(ft.Icons.CLOSE, icon_size=18, icon_color=DIM, tooltip="Закрыть", on_click=lambda e: app.close())
-        bar = ft.Container(ft.Row([ft.Icon(ft.Icons.TERMINAL, size=17, color=DIM), ft.Text("Консоль", size=14, color=TEXT, expand=True), close], spacing=8),
-                           bgcolor="#171D1A", padding=ft.Padding(14, 0, 4, 0), height=38)
-        body = ft.Container(ft.Column([bar, ft.SelectionArea(self.out, expand=True), ft.Container(prompt, bgcolor=BACK, padding=ft.Padding(14, 2, 14, 8))], spacing=0),
-                            width=min(980, w - 90), height=min(640, h - 110), bgcolor=BACK, border_radius=10, clip_behavior=ft.ClipBehavior.ANTI_ALIAS)
-        self.feed = _Feed()
-        logging.getLogger("printhub").addHandler(self.feed)
-        self._print([f"PrintHub {VERSION}. Журнал работы. Список команд: help"], GREEN)
-        self._print(_tail(TAIL))
-        app.hint.leave()
-        self.page.show_dialog(ft.AlertDialog(content=body, content_padding=0, bgcolor=BACK, shape=ft.RoundedRectangleBorder(radius=10), on_dismiss=self._gone))
-        self.page.run_task(self._pump)
+        self._print(_tail(TAIL) or ["Журнал пока пуст."])
+        return ft.Container(ft.Column([ft.SelectionArea(self.out, expand=True), ft.Container(prompt, padding=ft.Padding(12, 1, 12, 5), border=ft.Border(top=ft.BorderSide(1, "#232B27")))], spacing=0),
+                            height=height, bgcolor=BACK, border_radius=min(12, self.app.pal["radius"] + 2), clip_behavior=ft.ClipBehavior.ANTI_ALIAS)
 
-    def _gone(self, _=None):
+    def start(self):
+        if not self.alive:
+            self.alive, self.stick = True, True
+            logging.getLogger("printhub").addHandler(self.feed)
+            self.page.run_task(self._pump)
+
+    def stop(self):
         self.alive, self.text = False, ""
         logging.getLogger("printhub").removeHandler(self.feed)
+        self.feed.fresh.clear()
 
     def _scrolled(self, e):
         """Отлистал назад — не дёргаем вниз; вернулся к концу — снова следим."""
@@ -106,6 +94,8 @@ class Terminal:
         """Новые строки журнала, пока окно открыто."""
         await asyncio.sleep(0.3)
         await self._show()
+        if self.alive:
+            await self.field.focus()
         while self.alive:
             await asyncio.sleep(0.4)
             if self.alive and self.feed.fresh:
@@ -144,7 +134,7 @@ class Terminal:
     async def _run(self, line):
         name, _, rest = line.lower().partition(" ")
         known = {"help": self._help, "printers": self._printers, "log": self._log, "errors": self._errors, "version": self._version,
-                 "copy": self._copy, "save": self._save, "clear": self._clear, "exit": self._exit}
+                 "copy": self.copy, "save": self.save, "clear": self._clear}
         if name in known:
             self._print([f"printhub> {line}"], GREEN)
             await known[name](rest)
@@ -185,11 +175,14 @@ class Terminal:
     async def _clear(self, _):
         self.out.controls = []
 
-    async def _exit(self, _):
-        self.app.close()
-
-    async def _copy(self, _):
-        await self._clip("\n".join(t.value for t in self.out.controls), "Скопировано.")
+    # ---------- копирование и выгрузка ----------
+    async def copy(self, _=None):
+        text = "\n".join(t.value for t in self.out.controls)
+        if self.hide.value:
+            cfg = self.app.cfg
+            text = Anonymizer([x.hostname for x in cfg.printers], [x.name for x in cfg.printers] + [x.place for x in cfg.printers])(text)
+        await self._clip(text, "Скопировано.")
+        await self._show()
 
     async def _clip(self, text, done):
         try:
@@ -199,15 +192,20 @@ class Terminal:
             log.warning("Буфер обмена недоступен: %s", e)
             self._print(["Буфер обмена занят. Сохранить файлом: save"], WARN)
 
-    async def _save(self, _):
-        text = self.text or "\n".join(t.value for t in self.out.controls)
-        path = await self.app.file_picker.save_file(dialog_title="Куда сохранить", file_name="PrintHub.txt", allowed_extensions=["txt"])
+    async def save(self, _=None):
+        kind, name = ("txt", "PrintHub.txt") if self.text else ("zip", f"PrintHub_logs_{datetime.now():%Y%m%d_%H%M}.zip")
+        path = await self.app.file_picker.save_file(dialog_title="Куда сохранить", file_name=name, allowed_extensions=[kind])
         if not path:
             return
-        path += "" if path.lower().endswith(".txt") else ".txt"
+        path += "" if path.lower().endswith("." + kind) else "." + kind
         try:
-            with open(path, "w", encoding="utf-8-sig") as f:
-                f.write(text)
+            if self.text:
+                with open(path, "w", encoding="utf-8-sig") as f:
+                    f.write(self.text)
+            else:
+                await asyncio.to_thread(export_logs, path, self.app.cfg, self.hide.value)
             self._print([f"Сохранено: {path}"], GREEN)
-        except OSError as e:
+        except Exception as e:
+            log.exception("Не удалось сохранить")
             self._print([f"Не удалось сохранить: {e}"], BAD)
+        await self._show()

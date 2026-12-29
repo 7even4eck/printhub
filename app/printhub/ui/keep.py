@@ -1,4 +1,4 @@
-"""Запечатанный листок: открывается только своими словами. Ключ получается из слов, а самих слов здесь нет."""
+"""Запечатанный листок. Ключ получается из набранной строки, самой строки здесь нет."""
 import base64
 import hashlib
 import re
@@ -8,15 +8,13 @@ import zlib
 from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
-SMALL = {"ну", "же", "ка", "а", "и", "уже", "мой", "эй", "нам", "все", "что", "ж", "так", "вот", "пожалуйста"}       # словечки, которые ничего не меняют
 SLOT = 40
 
 
 def _key(words: str, salt: bytes) -> bytes:
-    """Ключ из слов. Регистр, знаки, порядок слов и мелкие словечки не важны."""
-    found = re.findall(r"\w+", words.lower().replace("ё", "е"))
-    plain = " ".join(sorted(w for w in found if w not in SMALL))
-    return Scrypt(salt=salt, length=32, n=2 ** 15, r=8, p=1).derive(plain.encode("utf-8"))
+    """Ключ из набранной строки. Лишние пробелы, регистр и порядок частей не важны."""
+    plain = " ".join(sorted(re.findall(r"\w+", words.lower())))
+    return Scrypt(salt=salt, length=32, n=2 ** 16, r=8, p=1).derive(plain.encode("utf-8"))
 
 
 def slot(words: str, salt: bytes, master: bytes) -> bytes:

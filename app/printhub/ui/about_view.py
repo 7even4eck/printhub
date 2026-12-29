@@ -8,12 +8,10 @@ import logging
 import os
 import urllib.request
 import webbrowser
-from datetime import datetime
 
 import flet as ft
 
 from .. import REPO, REPO_URL, VERSION, archive, looks, manual
-from ..logs import export_logs
 from ..paths import data_dir, is_portable, real
 from . import theme as T
 from .logo import logo
@@ -24,7 +22,7 @@ from .mascot import MOODS
 
 log = logging.getLogger("printhub.ui")
 SECTIONS = {"main": ("О программе", ft.Icons.INFO_OUTLINE), "use": ("Как пользоваться", ft.Icons.TOUCH_APP_OUTLINED),
-            "look": ("Своё оформление", ft.Icons.PALETTE_OUTLINED), "net": ("Принтеры и сеть", ft.Icons.WIFI_ROUNDED), "help": ("Если что-то не так", ft.Icons.HEALING_OUTLINED)}
+            "look": ("Своё оформление", ft.Icons.PALETTE_OUTLINED), "net": ("Принтеры и сеть", ft.Icons.WIFI_ROUNDED), "help": ("Если что-то не так", ft.Icons.HEALING_OUTLINED), "logs": ("Журнал", ft.Icons.TERMINAL)}
 
 
 class AboutView:
@@ -37,13 +35,14 @@ class AboutView:
         self.narrow = w < 820
         self.width = min(900, w - 90)
         self.room = self.width - 10 - (0 if self.narrow else 251)            # ширина содержимого
-        height = max(300, min(660, h - 170))
+        height = self.height = max(300, min(660, h - 170))
         self.nav = ft.Row(wrap=True, spacing=4, run_spacing=4) if self.narrow else ft.Column(spacing=4, width=210)
         self.body = ft.Column(spacing=14, scroll=ft.ScrollMode.AUTO, expand=True)
         inside = ft.Container(self.body, expand=True, padding=ft.Padding(0, 0, 10, 0))
         content = ft.Column([self.nav, ft.Divider(height=1), inside], width=self.width, height=height, spacing=12) if self.narrow else \
             ft.Row([self.nav, ft.Container(width=1, bgcolor=p["edge"], height=height), inside], width=self.width, height=height, spacing=20, vertical_alignment=ft.CrossAxisAlignment.START)
         dlg = self.app._dialog("О приложении", content, [])
+        dlg.on_dismiss = lambda e: self.terminal.stop()
         dlg.title.expand = True
         dlg.title = ft.Row([dlg.title, ft.IconButton(ft.Icons.CLOSE_ROUNDED, icon_color=p["muted"], tooltip="Закрыть", on_click=lambda e: self.app.close())], width=self.width)
         # помощник живёт под разделами, если окну хватает высоты
@@ -59,6 +58,8 @@ class AboutView:
         if self.helper:
             self.app.guest = self.helper.pet
         self.page.show_dialog(dlg)
+        if self.now == "logs":
+            self.terminal.start()
         if self.helper:
             self.helper.start(self.now)
 
@@ -71,6 +72,7 @@ class AboutView:
             pet.mood = list(MOODS)[(list(MOODS).index(pet.mood) + 1) % len(MOODS)]
 
     def go(self, section):
+        self.terminal.stop()
         self.now = section
         self.body.controls = []                    # новый раздел открывается с начала, а не с места прокрутки старого
         if self.helper:
@@ -80,6 +82,9 @@ class AboutView:
         self.page.update()
         if self.helper:
             self.app.guest, self.helper.moving = self.helper.pet, False
+        if section == "logs":
+            self.terminal.start()
+        if self.helper:
             self.helper.say(section)
 
     def _look(self, x, y, height):
@@ -154,7 +159,7 @@ class AboutView:
         pet = None
         if not self.helper:                                    # окно маленькое: маскот по-старому, рядом с логотипом
             pet = app.guest = app._mascot(210, p["pill"], "happy")
-        words = ft.Column([ft.Container(logo(p, p["pill"], 64), on_click=self.terminal.tap), ft.Text(f"Версия {VERSION}" + (" · портативная" if is_portable() else ""), size=20, color=p["text"], font_family=p["font_b"]),
+        words = ft.Column([logo(p, p["pill"], 64), ft.Text(f"Версия {VERSION}" + (" · портативная" if is_portable() else ""), size=20, color=p["text"], font_family=p["font_b"]),
                            self.t("Одно окно для всех 3D-принтеров в локальной сети. Без облака и без замены прошивки.")], spacing=12, expand=True, alignment=ft.MainAxisAlignment.CENTER)
         hero = ft.Container(ft.Row([words] + ([ft.Container(pet.root, on_click=self.poke, tooltip=pet.name)] if pet else []), spacing=16), padding=20, bgcolor=p["pill"],
                             border_radius=min(18, p["radius"] + 6))
@@ -276,24 +281,10 @@ class AboutView:
 
     # ---------- Если что-то не так ----------
     def help(self):
-        app = self.app
-        anon = ft.Checkbox(label="Скрыть личные данные", value=True, tooltip="IP, MAC, имена принтеров и файлов")
-
-        async def save(_):
-            path = await app.file_picker.save_file(dialog_title="Сохранить логи", file_name=f"PrintHub_logs_{datetime.now():%Y%m%d_%H%M}.zip", allowed_extensions=["zip"])
-            if not path:
-                return
-            path += "" if path.lower().endswith(".zip") else ".zip"
-            try:
-                export_logs(path, app.cfg, anon.value)
-                app.toast(f"Логи сохранены: {path}")
-            except Exception as ex:
-                log.exception("Не удалось сохранить логи")
-                app.toast(f"Не удалось сохранить логи: {ex}")
         I = ft.Icons
         return [self.h("Отчёт об ошибке"),
-                self.card([self.t("Сохраните логи в ZIP и пришлите разработчику или приложите к Issue на GitHub. Напишите, что делали и что случилось.", soft=False), anon,
-                           ft.Row([ft.FilledButton("Сохранить логи", icon=I.SAVE_ALT, on_click=save),
+                self.card([self.t("Откройте журнал, выгрузите логи и приложите их к Issue на GitHub. Напишите, что делали и что случилось.", soft=False),
+                           ft.Row([ft.FilledButton("Открыть журнал", icon=I.TERMINAL, on_click=lambda _: self.go("logs")),
                                    ft.OutlinedButton("Написать на GitHub", icon=I.OPEN_IN_NEW, on_click=lambda _: webbrowser.open(REPO_URL + "/issues"))], wrap=True, spacing=10)]),
                 self.h("Частые вопросы"),
                 self.line(I.IMAGE_NOT_SUPPORTED_OUTLINED, "Нет картинки у файла", "Слайсер её не вложил. Включите в настройках принтера в слайсере миниатюры G-code: PNG, 96x96 и 300x300."),
@@ -301,3 +292,10 @@ class AboutView:
                 self.line(I.LOCK_CLOCK, "Принтер занят", "Новую печать и движение осей PrintHub не начнёт, пока идёт старая. Это защита."),
                 self.line(I.SPEED, "Компьютеру тяжело", "Выключите «Анимации» в настройках."),
                 self.line(I.RESTART_ALT, "Программа ведёт себя странно", "Закройте её через значок у часов и запустите снова. Не помогло — пришлите логи.")]
+
+    # ---------- Журнал ----------
+    def logs(self):
+        t, run = self.terminal, self.page.run_task
+        tools = ft.Row([ft.FilledButton("Выгрузить логи", icon=ft.Icons.SAVE_ALT, on_click=lambda _: run(t.save)),
+                        ft.OutlinedButton("Скопировать", icon=ft.Icons.CONTENT_COPY_ROUNDED, on_click=lambda _: run(t.copy)), t.hide], wrap=True, spacing=10, run_spacing=6)
+        return [t.view(max(180, self.height - (150 if self.narrow else 62))), tools]
