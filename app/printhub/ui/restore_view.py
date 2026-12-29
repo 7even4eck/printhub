@@ -1,4 +1,4 @@
-"""Окно «Размотка», модель из G-code: файл → модель → сохранить. Помощник ведёт по шагам и подсказывает."""
+"""Окно «Размотка», модель из G-code: файл → модель → сохранить. Или сразу несколько файлов в одну папку. Помощник ведёт по шагам и подсказывает."""
 import asyncio
 import json
 import logging
@@ -35,6 +35,7 @@ class RestoreView:
         self.app, self.page, self.p = app, app.page, app.pal
         self.proc, self.tmp, self.job, self.seen = None, None, 0, -1
         self.printer, self.what, self.shown, self.open_ = "", "", [], True
+        self.many, self.marked, self.kind = False, {}, "step"        # отмечаем несколько файлов: {путь: имя}
 
     # ---------- окно ----------
     def open(self):
@@ -115,6 +116,7 @@ class RestoreView:
         self.at(0)
         self.list = ft.ListView(spacing=4, expand=True)
         self.status = self.t("", 13)
+        self.go = ft.Row(spacing=8, visible=self.many)
         find = ft.TextField(hint_text="Найти файл", value=self.what, prefix_icon=ft.Icons.SEARCH, dense=True, expand=True, on_change=lambda e: self._filter(what=e.control.value), visible=len(self.files) > 5)
         folder = ft.IconButton(ft.Icons.FOLDER_OPEN, tooltip="Открыть папку с файлами", icon_color=p["text"], visible=os.name == "nt", on_click=lambda e: self._folder())
         names = sorted({f["printer"] for f in self.files if f["printer"]}, key=str.lower)
@@ -123,9 +125,11 @@ class RestoreView:
         self.chips = ft.Row(wrap=True, spacing=6, run_spacing=6, visible=len(names) > 1)
         self.names = names
         self.body.controls = [ft.Row([self.h("Выберите файл"), ft.Container(expand=True), folder,
+                                      ft.OutlinedButton("Отметить несколько", icon=ft.Icons.CHECKLIST_ROUNDED, on_click=lambda e: self._many(True), visible=len(self.files) > 1 and not self.many),
                                       ft.OutlinedButton("Файл с компьютера", icon=ft.Icons.FILE_OPEN_OUTLINED, on_click=lambda e: self.app._bg(self._other()))], spacing=8),
-                              ft.Row([find], visible=find.visible), self.chips, self.list, self.status]
+                              ft.Row([find], visible=find.visible), self.chips, self.list, self.go, self.status]
         self._chips()
+        self._bar()
         self._rows()
         if trouble:
             self.status.value = trouble
@@ -135,11 +139,46 @@ class RestoreView:
         self.chips.controls = [ft.Container(ft.Text(n or "Все", size=13, color="#FFFFFF" if n == self.printer else p["text"]), padding=ft.Padding(12, 6, 12, 6), border_radius=min(14, p["radius"] + 2),
                                             bgcolor=T.GREEN if n == self.printer else p["pill"], ink=True, on_click=lambda e, n=n: self._filter(printer=n)) for n in ("", *self.names)]
 
+    def _many(self, on):
+        self.many, self.marked = on, {}
+        self.pick()
+        if on:
+            self.say("conv_many")
+        self.update()
+
+    def _bar(self):
+        """Низ списка, когда отмечаем несколько."""
+        n = len(self.marked)
+        rest = [f for f in self.shown if str(f["path"]) not in self.marked]
+        self.go.visible = self.many
+        self.go.controls = [ft.FilledButton(f"Размотать: {n}" if n else "Отметьте файлы", icon=ft.Icons.PLAY_ARROW_ROUNDED, disabled=not n, on_click=lambda e: self.batch(list(self.marked))),
+                            ft.TextButton("Отметить все" if rest else "Снять отметки", on_click=lambda e: self._mark_all(rest)), ft.TextButton("Отмена", on_click=lambda e: self._many(False))]
+
+    def _mark(self, f):
+        k = str(f["path"])
+        self.marked.pop(k) if k in self.marked else self.marked.update({k: f["name"]})
+        self._tick(f)
+        self._bar()
+        self.update()
+
+    def _mark_all(self, rest):
+        self.marked = {**self.marked, **{str(f["path"]): f["name"] for f in rest}} if rest else {}
+        for f in self.shown:
+            self._tick(f)
+        self._bar()
+        self.update()
+
+    def _tick(self, f):
+        on = str(f["path"]) in self.marked
+        f["mark"].icon = (ft.Icons.CHECK_BOX_ROUNDED if on else ft.Icons.CHECK_BOX_OUTLINE_BLANK_ROUNDED) if self.many else ft.Icons.CHEVRON_RIGHT_ROUNDED
+        f["mark"].color = T.GREEN if on else self.p["muted"]
+
     def _filter(self, what=None, printer=None):
         self.what = self.what if what is None else what
         self.printer = self.printer if printer is None else printer
         self._chips()
         self._rows()
+        self._bar()
         self.update()
 
     def _rows(self):
@@ -149,12 +188,14 @@ class RestoreView:
         rows = []
         for f in self.shown:
             f["box"] = ft.Container(ft.Icon(ft.Icons.VIEW_IN_AR_OUTLINED, size=22, color=p["muted"]), width=44, height=44, alignment=ft.Alignment.CENTER)
+            f["mark"] = ft.Icon(ft.Icons.CHEVRON_RIGHT_ROUNDED)
+            self._tick(f)
             when = time.strftime("%d.%m.%Y", time.localtime(f["time"]))
             rows.append(ft.Container(ft.Row([f["box"], ft.Column([
                 ft.Text(f["name"], size=14, color=p["text"], weight=ft.FontWeight.W_600, no_wrap=True, overflow=ft.TextOverflow.ELLIPSIS),
                 self.t(" · ".join(x for x in (f["printer"], f"{f['size'] / 1e6:.1f} МБ", when) if x), 12)], spacing=0, tight=True, expand=True),
-                ft.Icon(ft.Icons.CHEVRON_RIGHT_ROUNDED, color=p["muted"])], spacing=10), padding=ft.Padding(8, 4, 8, 4), border_radius=min(10, p["radius"]), bgcolor=p["pill"], ink=True,
-                on_click=lambda e, f=f: self.begin(f["path"])))
+                f["mark"]], spacing=10), padding=ft.Padding(8, 4, 8, 4), border_radius=min(10, p["radius"]), bgcolor=p["pill"], ink=True,
+                on_click=lambda e, f=f: self._mark(f) if self.many else self.begin(f["path"])))
         if not rows:
             rows = [self.t("Ничего не нашлось." if self.files else "Здесь появятся файлы с ваших принтеров. PrintHub копирует их сам, когда принтер свободен. "
                            "А пока можно взять любой G-code с компьютера.", 14)]
@@ -178,7 +219,7 @@ class RestoreView:
             await asyncio.sleep(1)
             if self.list not in self.body.controls:
                 continue
-            if self.app.archive.changed != self.seen and not self.what:
+            if self.app.archive.changed != self.seen and not self.what and not self.many:
                 first = not self.files
                 self.pick()
                 self.update()
@@ -202,23 +243,24 @@ class RestoreView:
                 except Exception:
                     pass
 
-    def _folder(self):
+    def _folder(self, where=None):
         try:
-            os.startfile(real(archive.root()))
+            os.startfile(where or real(archive.root()))
         except OSError as e:
             self.app.toast(f"Папка не открылась: {e}")
 
     async def _other(self):
-        files = await self.app.file_picker.pick_files(dialog_title="Выберите G-code", allowed_extensions=["gcode", "3mf", "gco", "g"])
-        if files and files[0].path:
-            self.begin(Path(files[0].path))
+        files = await self.app.file_picker.pick_files(dialog_title="Выберите G-code, можно несколько", allowed_extensions=["gcode", "3mf", "gco", "g"], allow_multiple=True)
+        paths = [f.path for f in files or [] if f.path]
+        if len(paths) > 1:
+            self.batch(paths)
+        elif paths:
+            self.begin(Path(paths[0]))
 
     # ---------- шаг 2: работа ----------
     def begin(self, path):
         self.stop()
-        self.path = Path(path)
-        self.stem = re.sub(r"\.(gcode|gco|g|3mf)$", "", self.path.name, flags=re.I)
-        self.stem = re.sub(r"\.gcode$", "", self.stem, flags=re.I)
+        self.path, self.stem = Path(path), stem(path)
         self.bar, self.step = ft.ProgressBar(value=0, color=T.GREEN, bgcolor=self.p["pill"], bar_height=8, border_radius=4), self.t("Начинаю", 14)
         self.body.controls = [self.h("Собираю модель"), ft.Text(self.path.name, size=14, color=self.p["text"], font_family=self.p["font_b"]), self.bar, self.step,
                               self.t("G-code хранит только путь сопла. Я беру наружные стенки каждого слоя и складываю из них деталь: заполнение и поддержки в неё не попадут.", 13),
@@ -233,27 +275,38 @@ class RestoreView:
         self.update()
 
     async def _work(self, job):
+        def show(k, words):
+            if k - self.bar.value > 0.01 or self.step.value != words:
+                self.bar.value, self.step.value = k, words
+                self.update()
+        last = await self._convert(self.path, self.stem, job, show)
+        if job != self.job:
+            return
+        if last.get("done"):
+            self.result(last)
+        else:
+            self.fail(last["error"])
+        self.update()
+
+    async def _convert(self, path, name, job, show):
+        """Один файл. Возвращает итог: done или error. Готовые модели лежат в self.tmp."""
         loop = asyncio.get_running_loop()
         if self.tmp:
             shutil.rmtree(self.tmp, ignore_errors=True)
         out = self.tmp = tempfile.mkdtemp(prefix="printhub_")
         last = {}
 
-        def show(m):
-            if job != self.job or "stage" not in m:
-                return
-            words, a, share = STAGES[m["stage"]]
-            k = a + share * m["k"]
-            if k - self.bar.value > 0.01 or self.step.value != words:
-                self.bar.value, self.step.value = k, words
-                self.update()
+        def tell(m):
+            if job == self.job and "stage" in m:
+                words, a, share = STAGES[m["stage"]]
+                show(a + share * m["k"], words)
 
         def work():
             """Отдельный процесс: окно не тормозит, а отмена срабатывает сразу."""
             exe = Path(sys.executable)
             if exe.name.lower() == "pythonw.exe" and exe.with_name("python.exe").exists():
                 exe = exe.with_name("python.exe")
-            proc = subprocess.Popen([str(exe), "-m", "printhub.restore", str(self.path), out, self.stem], cwd=Path(__file__).resolve().parents[2], stdout=subprocess.PIPE,
+            proc = subprocess.Popen([str(exe), "-m", "printhub.restore", str(path), out, name], cwd=Path(__file__).resolve().parents[2], stdout=subprocess.PIPE,
                                     stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), env={**os.environ, "PYTHONUTF8": "1"})
             self.proc = proc
             if job != self.job:
@@ -265,23 +318,107 @@ class RestoreView:
                     continue
                 last.clear()
                 last.update(m)
-                loop.call_soon_threadsafe(show, m)
+                loop.call_soon_threadsafe(tell, m)
             proc.wait()
         try:
             await asyncio.to_thread(work)
         except Exception as e:
             log.exception("Конвертер не запустился")
             last = {"error": f"Конвертер не запустился: {e}"}
-        if job != self.job:
-            return
         if last.get("done"):
             log.info("Размотка %s: %s", restore.VERSION, {k: v for k, v in last.items() if k not in ("pic", "box")})
-            self.result(last)
-        else:
+        elif job == self.job:
             if last.get("trace"):
                 log.warning("Размотка %s: %s", restore.VERSION, last["trace"])
-            self.fail(last.get("error") or "Не хватило памяти или файл повреждён.")
+            last = {"error": last.get("error") or "Не хватило памяти или файл повреждён."}
+        return last
+
+    # ---------- несколько файлов ----------
+    def batch(self, paths):
+        """Что будет сделано: файлы, формат. Папку спросим по кнопке."""
+        self.stop()
+        p = self.p
+        self.kind = "step"
+        self.queue = [{"path": Path(x), "stem": stem(x)} for x in paths]
+        self.at(1)
+        self.say("conv_many")
+        self.tiles = ft.Row(spacing=8, vertical_alignment=ft.CrossAxisAlignment.START)
+        self._formats()
+        self.list = None
+        lines = ft.ListView(spacing=4, expand=True)
+        for q in self.queue:
+            q["icon"], q["text"] = ft.Icon(ft.Icons.DESCRIPTION_OUTLINED, size=20, color=p["muted"]), self.t("В очереди", 12)
+            lines.controls.append(ft.Container(ft.Row([q["icon"], ft.Column([ft.Text(q["path"].name, size=14, color=p["text"], no_wrap=True, overflow=ft.TextOverflow.ELLIPSIS), q["text"]], spacing=0, tight=True, expand=True)], spacing=10),
+                                               padding=ft.Padding(10, 5, 10, 5), border_radius=min(10, p["radius"]), bgcolor=p["pill"]))
+        self.bar = ft.ProgressBar(value=0, color=T.GREEN, bgcolor=p["pill"], bar_height=8, border_radius=4, visible=False)
+        self.saved = self.t("Модели лягут в одну папку под именами файлов. То, что там уже лежит, не перезапишу.", 13)
+        self.buttons = ft.Row([ft.FilledButton("Выбрать папку и начать", icon=ft.Icons.FOLDER_OPEN, on_click=lambda e: self.app._bg(self._start())), ft.TextButton("Назад", on_click=lambda e: self.back())])
+        self.title = self.h(f"Несколько файлов: {len(self.queue)}")
+        self.body.controls = [self.title, self.tiles, lines, self.bar, self.saved, self.buttons]
         self.update()
+
+    async def _start(self):
+        job = self.job
+        folder = await self.app.file_picker.get_directory_path(dialog_title="Куда складывать модели")
+        if folder and job == self.job:
+            await self.run_all(Path(folder))
+
+    async def run_all(self, folder):
+        self.stop()
+        job, p, good, t0 = self.job, self.p, 0, time.time()
+        self.tiles.disabled, self.tiles.opacity, self.bar.visible = True, 0.5, True
+        self.buttons.controls = [ft.TextButton("Остановить", on_click=lambda e: self._halt())]
+        self.saved.value = f"Папка: {folder}"
+        self.say("conv_work", "work")
+        kind = self.kind
+        for i, q in enumerate(self.queue):
+            q["icon"].icon, q["icon"].color = ft.Icons.AUTORENEW_ROUNDED, T.GREEN
+
+            def show(k, words, i=i, q=q):
+                k = (i + k) / len(self.queue)
+                if k - self.bar.value > 0.005 or q["text"].value != words:
+                    self.bar.value, q["text"].value = k, words
+                    self.update()
+            last = await self._convert(q["path"], q["stem"], job, show)
+            if job != self.job:
+                return
+            why = last.get("error")
+            if not why:
+                target = free(folder / f"{q['stem']}.{kind}")
+                try:
+                    await asyncio.to_thread(shutil.copyfile, Path(self.tmp) / f"model.{kind}", target)
+                except OSError as e:
+                    log.warning("Модель не сохранена: %s", e)
+                    why = "Не получилось сохранить: в эту папку нельзя записать или кончилось место."
+            if job != self.job:
+                return
+            good += not why
+            q["icon"].icon, q["icon"].color = (ft.Icons.ERROR_OUTLINE_ROUNDED, p["bad"]) if why else (ft.Icons.CHECK_CIRCLE_ROUNDED, p["ok"])
+            q["text"].value = why or f"{target.name} · {' × '.join(f'{x:g}' for x in last['size'])} мм"
+            self.bar.value = (i + 1) / len(self.queue)
+            self.update()
+        self.at(3 if good == len(self.queue) else 2)
+        self.title.value = f"Готово: {good} из {len(self.queue)}"
+        self.saved.value = f"Папка: {folder}. Время: {max(1, round(time.time() - t0))} с"
+        self._ended(folder)
+        self.say("conv_save" if good else "conv_fail", "happy" if good else "oops")
+        self.update()
+
+    def _halt(self):
+        """Остановили на полпути: что готово, то сохранено."""
+        self.stop()
+        for q in self.queue:
+            if q["icon"].icon in (ft.Icons.AUTORENEW_ROUNDED, ft.Icons.DESCRIPTION_OUTLINED):
+                q["icon"].icon, q["icon"].color, q["text"].value = ft.Icons.REMOVE_CIRCLE_OUTLINE_ROUNDED, self.p["muted"], "Не дошла очередь"
+        self.title.value = "Остановлено"
+        self._ended(None)
+        self.update()
+
+    def _ended(self, folder):
+        self.many, self.marked = False, {}
+        self.buttons.controls = [ft.FilledButton("Другие файлы", icon=ft.Icons.ARROW_BACK_ROUNDED, on_click=lambda e: self.back())]
+        if folder and os.name == "nt":
+            self.buttons.controls.append(ft.OutlinedButton("Открыть папку", icon=ft.Icons.FOLDER_OPEN, on_click=lambda e: self._folder(folder)))
 
     def fail(self, why):
         self.say("conv_fail", "oops")
@@ -304,7 +441,8 @@ class RestoreView:
         wide = self.width - (251 if self.helper else 0)
         art = max(140, min(230, self.height - 370))
         note = ("Форма плавная, граней в STEP много: CAD будет открывать его долго. Для печати и просмотра лучше STL." if heavy else
-                "Ширина и отверстия взяты из G-code как есть, высота кратна слою. Наклонные и закруглённые сверху места останутся лесенкой: так их видел принтер.")
+                "Плавно собрать наклоны не вышло, поэтому они лесенкой по слоям. Размеры при этом точные." if not r.get("smooth", True) else
+                "Размеры взяты из G-code: ширина и отверстия как есть, высота кратна слою. Фаски и скругления сглажены по слоям, лесенки не будет.")
         self.body.controls = [ft.Row([self.h("Готово, сохраняем"), ft.Container(expand=True), ft.TextButton("Другой файл", icon=ft.Icons.ARROW_BACK_ROUNDED, on_click=lambda e: self.back())]),
                               ft.Row([ft.Container(picture(r, p, wide * 0.55, art), bgcolor=p["pill"], border_radius=min(12, p["radius"]), width=wide * 0.55, height=art),
                                       ft.Column([ft.Text(self.stem, size=15, font_family=p["font_b"], color=p["text"], max_lines=2, overflow=ft.TextOverflow.ELLIPSIS),
@@ -342,6 +480,21 @@ class RestoreView:
         self.update()
 
 
+def stem(path):
+    """Имя модели: имя файла без .gcode, .3mf и .gcode.3mf."""
+    name = re.sub(r"\.(gcode|gco|g|3mf)$", "", Path(path).name, flags=re.I)
+    return re.sub(r"\.gcode$", "", name, flags=re.I)
+
+
+def free(path):
+    """Свободное имя: модель.step, модель (2).step…"""
+    n, out = 1, path
+    while out.exists():
+        n += 1
+        out = path.with_name(f"{path.stem} ({n}){path.suffix}")
+    return out
+
+
 def picture(r, p, w, h):
     """Деталь в объёме: этажи снизу вверх, стенки светлее и темнее в зависимости от поворота."""
     body = p["line"]
@@ -365,33 +518,35 @@ def picture(r, p, w, h):
 
     def fill(c):
         return ft.Paint(color=c, style=ft.PaintingStyle.FILL)
+    lap = 0.7 / k / up                                                # чуть внахлёст, чтобы между этажами не просвечивало
     shapes, shades = [], [mix(body, "#000000", 0.62 - 0.1 * i) for i in range(6)]
-    for z0, z1, rings in r["pic"]:
+    for z0, z1, rings, rim in r["pic"]:
         walls = []
-        for ring in rings:
-            for a, b in zip(ring, ring[1:] + ring[:1]):
+        for ring, over in rings:
+            over = over or ring
+            for a, b, c, d in zip(ring, ring[1:] + ring[:1], over, over[1:] + over[:1]):
                 nx, ny = b[1] - a[1], a[0] - b[0]                     # наружу
                 ln = math.hypot(nx, ny)
                 if not ln or (nx * st + ny * ct) >= 0:                # отвёрнута от нас
                     continue
                 side = (nx * ct - ny * st) / ln
-                walls.append((-((a[0] + b[0]) * st + (a[1] + b[1]) * ct), min(5, int((side + 1) * 3)), a, b))
+                walls.append((-((a[0] + b[0]) * st + (a[1] + b[1]) * ct), min(5, int((side + 1) * 3)), a, b, c, d))
         walls.sort(key=lambda s: s[0])
         els, shade = [], None
-        for _, c, a, b in walls:
+        for _, c, a, b, a1, b1 in walls:
             if c != shade and els:
                 shapes.append(cv.Path(els, paint=fill(shades[shade])))
                 els = []
             shade = c
-            q = pt(*a, z0), pt(*b, z0), pt(*b, z1), pt(*a, z1)
+            q = pt(*a, z0 - lap), pt(*b, z0 - lap), pt(*b1, z1), pt(*a1, z1)
             els += [cv.Path.MoveTo(*q[0]), *(cv.Path.LineTo(*c_) for c_ in q[1:]), cv.Path.Close()]
         if els:
             shapes.append(cv.Path(els, paint=fill(shades[shade])))
         els = []
-        for ring in rings:
-            q = [pt(x, y, z1) for x, y in ring]
+        for ring, over in rings:
+            q = [pt(x, y, z1) for x, y in over or ring]
             els += [cv.Path.MoveTo(*q[0]), *(cv.Path.LineTo(*c_) for c_ in q[1:]), cv.Path.Close()]
         shapes.append(cv.Path(els, paint=fill(body)))
-        if len(r["pic"]) < 25:
+        if rim and len(r["pic"]) < 70:
             shapes.append(cv.Path(els, paint=ft.Paint(color=mix(body, "#FFFFFF", 0.35), style=ft.PaintingStyle.STROKE, stroke_width=1)))
     return cv.Canvas(shapes, width=w, height=h)

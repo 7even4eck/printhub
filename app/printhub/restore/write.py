@@ -4,6 +4,8 @@ import struct
 import zipfile
 from datetime import datetime
 
+import numpy as np
+
 from . import MADE_BY
 
 
@@ -61,9 +63,10 @@ def step(solid, path, name):
             if i in curve:
                 return curve[i]
             k, a, b, tag, ccw = solid.edges[i]
-            if isinstance(k, tuple):                                   # вертикальное
-                v0, v1 = vertex(a, k[0]), vertex(a, k[1])
-                line = add(f"LINE('',{point(*a, solid.z[k[0]])},{add(f'VECTOR({chr(39) * 2},{direction(*Z)},1.)')})")
+            if isinstance(k, tuple):                                   # боковое
+                v0, v1 = vertex(a, k[0]), vertex(b, k[1])
+                way = direction(b[0] - a[0], b[1] - a[1], solid.z[k[1]] - solid.z[k[0]])
+                line = add(f"LINE('',{point(*a, solid.z[k[0]])},{add(f'VECTOR({chr(39) * 2},{way},1.)')})")
                 curve[i] = add(f"EDGE_CURVE('',{v0},{v1},{line},.T.)")
             elif tag is None:
                 line = add(f"LINE('',{point(*a, solid.z[k])},{add(f'VECTOR({chr(39) * 2},{direction(b[0] - a[0], b[1] - a[1], 0)},1.)')})")
@@ -73,6 +76,29 @@ def step(solid, path, name):
                 c = add(f"CIRCLE('',{frame(cx, cy, solid.z[k], Z, X)},{num(r)})")
                 curve[i] = add(f"EDGE_CURVE('',{vertex(a, k)},{vertex(b, k)},{c},{'.T.' if ccw else '.F.'})")
             return curve[i]
+
+        def ruled(lo, hi, a, b, z0, z1, _):
+            """Поверхность, натянутая между двумя дугами."""
+            def turn(p, c):
+                a0, a1 = (math.atan2(q[1] - c[1], q[0] - c[0]) for q in (p[0], p[-1]))
+                m = math.atan2(p[1][1] - c[1], p[1][0] - c[0])
+                d = (a1 - a0) % (2 * math.pi)
+                return a0, d if (m - a0) % (2 * math.pi) < math.pi else d - 2 * math.pi
+            arcs = [(c, z, *turn(p, c)) for p, c, z in ((lo, a, z0), (hi, b, z1))]
+            n = max(1, math.ceil(max(abs(x[3]) for x in arcs) / 1.6))
+            rows, weights = [], []
+            for i in range(2 * n + 1):
+                row, ww = [], []
+                for (cx, cy, r), z, a0, da in arcs:
+                    w = math.cos(da / n / 2) if i % 2 else 1.0
+                    t = a0 + da * i / (2 * n)
+                    row.append(point(cx + r / w * math.cos(t), cy + r / w * math.sin(t), z))
+                    ww.append(f"{w:.12f}")
+                rows.append(refs(row))
+                weights.append(refs(ww))
+            many = ",".join(["3", *["2"] * (n - 1), "3"])
+            return add(f"(BOUNDED_SURFACE()B_SPLINE_SURFACE(2,1,{refs(rows)},.UNSPECIFIED.,.F.,.F.,.F.)B_SPLINE_SURFACE_WITH_KNOTS(({many}),(2,2),"
+                       f"({','.join(f'{i}.' for i in range(n + 1))}),(0.,1.),.UNSPECIFIED.)GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_SURFACE({refs(weights)})REPRESENTATION_ITEM('')SURFACE())")
         faces = []
         for fc in solid.faces:
             bounds = []
@@ -85,6 +111,20 @@ def step(solid, path, name):
             elif fc.kind == "wall":
                 (x0, y0), (x1, y1) = fc.base
                 surf = add(f"PLANE('',{frame(x0, y0, fc.z, (y1 - y0, x0 - x1, 0), (x1 - x0, y1 - y0, 0))})")
+            elif fc.kind == "slant":
+                lo, hi, _, _, z0, z1, _ = fc.base
+                way = [*((*p, z0) for p in dict.fromkeys((lo[0], lo[-1]))), *((*p, z1) for p in dict.fromkeys((hi[-1], hi[0])))]
+                nx, ny, nz = (sum(p[i] * q[j] - p[j] * q[i] for p, q in zip(way, way[1:] + way[:1])) for i, j in ((1, 2), (2, 0), (0, 1)))
+                # середина грани: ошибка округления делится на все углы поровну
+                ref = max(((q[0] - p[0], q[1] - p[1], q[2] - p[2]) for p, q in zip(way, way[1:] + way[:1])), key=lambda v: v[0] ** 2 + v[1] ** 2 + v[2] ** 2)
+                surf = add(f"PLANE('',{frame(*(sum(p[i] for p in way) / len(way) for i in range(3)), (nx, ny, nz), ref)})")
+            elif fc.kind == "cone":
+                _, _, (cx, cy, r0), (_, _, r1), z0, z1, convex = fc.base
+                axis, small, z = (Z, r0, z0) if r1 > r0 else ((0, 0, -1), r1, z1)
+                surf = add(f"CONICAL_SURFACE('',{frame(cx, cy, z, axis, X)},{num(small)},{math.atan2(abs(r1 - r0), z1 - z0):.12f})")
+                same = ".T." if convex else ".F."
+            elif fc.kind == "ruled":
+                surf = ruled(*fc.base)
             else:
                 cx, cy, r, convex = fc.base
                 surf = add(f"CYLINDRICAL_SURFACE('',{frame(cx, cy, 0, Z, X)},{num(r)})")
@@ -112,6 +152,16 @@ def step(solid, path, name):
         pd = add(f"PRODUCT_DEFINITION('design','',{form},{add(f'PRODUCT_DEFINITION_CONTEXT({chr(39)}part definition{chr(39)},{app},{chr(39)}design{chr(39)})')})")
         add(f"SHAPE_DEFINITION_REPRESENTATION({add(f'PRODUCT_DEFINITION_SHAPE({chr(39) * 2},{chr(39) * 2},{pd})')},{rep})")
         f.write("ENDSEC;\nEND-ISO-10303-21;\n")
+
+
+def check(mesh):
+    """Объём сетки и нет ли в ней щелей."""
+    v, t = np.array(mesh[0], float), np.array(mesh[1], np.int64)
+    a, b, c = v[t[:, 0]], v[t[:, 1]], v[t[:, 2]]
+    e = np.concatenate([t[:, [0, 1]], t[:, [1, 2]], t[:, [2, 0]]])
+    n = len(v)
+    there, back = np.sort(e[:, 0] * n + e[:, 1]), np.sort(e[:, 1] * n + e[:, 0])
+    return float((a * np.cross(b, c)).sum() / 6), bool((there == back).all())
 
 
 def stl(mesh, path):

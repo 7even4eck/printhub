@@ -4,23 +4,75 @@ from dataclasses import dataclass
 
 import numpy as np
 import shapely
-from shapely import LineString, MultiPolygon, Point, Polygon
+from shapely import LineString, MultiLineString, MultiPolygon, Point, Polygon
 from shapely.ops import substring
 
 from . import CannotRestore
 
 GRID = 1e-3             # сетка координат, мм
 SAME = 0.045            # контуры ближе этого считаем одинаковыми: это дрожь слайсера, а не форма
-PULL = 0.03             # точку контура ближе этого к нижнему этажу кладём на него
+PULL = 0.045            # точку контура ближе этого к нижнему этажу кладём на него
 FOOT = 0.35             # первый слой слайсер поджимает («слоновья нога»), до такой разницы берём контур второго
 OFF, SAG = 0.02, 0.15   # дуга: насколько точки могут отойти от круга и насколько грань срезает круг
+
+
+@dataclass
+class Edge:
+    """Кусок контура этажа: снизу и сверху. У отвесной стенки это одно и то же."""
+    lo: list                        # точки
+    hi: list
+    tl: int = None                  # номер дуги, None — прямые отрезки
+    th: int = None
+    mark: tuple = None              # (трубка, участок по высоте, номер куска): одинаковые метки соседних этажей — одна грань
+
+
+@dataclass
+class Ring:
+    edges: list
+    hole: bool = False
+    links: list = None              # вольная форма: пары (точка низа, точка верха), см. slope.strip
+    tube: int = 0
+    z1: float = None                # вольная форма тянется до этой высоты, через чужие плоскости
+    near: list = None               # её контур на верху своего этажа
+    ghost: bool = False             # продолжение такой стенки: сама стенка записана этажом ниже
+
+    def points(self, top):
+        return [p for e in self.edges for p in (e.hi if top else e.lo)[:-1]]
 
 
 @dataclass
 class Floor:
     z0: float
     z1: float
-    shape: MultiPolygon
+    rings: list
+
+
+class Post:
+    """Отвесная трубка: контур один на всю высоту."""
+
+    def __init__(self, ring, z0, z1, hole, arcs):
+        self.ring, self.z0, self.z1, self.hole, self.free = ring, z0, z1, hole, False
+        pts = [key(c) for c in shapely.geometry.polygon.orient(Polygon(ring), -1 if hole else 1).exterior.coords[:-1]]
+        pts = [p for i, p in enumerate(pts) if p != pts[i - 1]]
+        tags = [arcs.of.get((pts[i], pts[(i + 1) % len(pts)])) for i in range(len(pts))]
+        m, self.curves = len(pts), []
+        start = next((i for i in range(m) if tags[i] is None or tags[i - 1] != tags[i]), 0)
+        i = 0
+        while i < m:
+            p = (start + i) % m
+            way, tag = [pts[p], pts[(p + 1) % m]], tags[p]
+            i += 1
+            while tag is not None and i < m and tags[(start + i) % m] == tag:
+                way.append(pts[(start + i + 1) % m])
+                i += 1
+            if way[0] == way[-1]:                                    # замкнулась сама на себя: делим, у ребра должно быть два конца
+                h = len(way) // 2
+                self.curves += [(way[:h + 1], tag), (way[h:], tag)]
+            else:
+                self.curves.append((way, tag))
+
+    def at(self, h, arcs):
+        return self.curves
 
 
 def key(c):
@@ -97,6 +149,12 @@ def outline(layer) -> MultiPolygon:
 
 
 # ---------- сравнение и подгонка ----------
+def _far(a, b):
+    """Насколько далеко расходятся две замкнутые ломаные."""
+    p, q = shapely.LinearRing(a), shapely.LinearRing(b)
+    return max(shapely.distance(shapely.points(a), q).max(), shapely.distance(shapely.points(b), p).max())
+
+
 def alike(a, b, tol) -> bool:
     if a.is_empty or b.is_empty or len(a.geoms) != len(b.geoms) or sum(len(g.interiors) for g in a.geoms) != sum(len(g.interiors) for g in b.geoms):
         return False
@@ -108,12 +166,12 @@ def alike(a, b, tol) -> bool:
     return True
 
 
-def settle(new, old, arcs):
+def settle(new, lines, arcs):
     """Контур, который почти совпал с нижним, кладём точно на него: иначе между этажами останутся лишние щепки."""
-    if old.is_empty:
+    if not len(lines):
         return new
-    lines = np.array(shapely.get_parts(old.boundary))
     tree = shapely.STRtree(lines)
+    old = MultiLineString(list(lines))
 
     def pull(ring):
         c = np.array(ring.coords)
@@ -128,7 +186,7 @@ def settle(new, old, arcs):
     if not moved.is_valid:
         moved = moved.buffer(0)
     moved = multi(shapely.set_precision(shapely.simplify(multi(moved), 0.0011), GRID))
-    return moved if moved.symmetric_difference(new).area < SAME * 2.5 * new.length else new
+    return moved if len(moved.geoms) == len(new.geoms) and moved.symmetric_difference(new).area < SAME * 2.5 * new.length else new
 
 
 # ---------- круги и скругления ----------
@@ -143,6 +201,15 @@ class Arcs:
         self.list.append((cx, cy, r))
         for a, b in zip(pts, pts[1:]):
             self.of[a, b] = self.of[b, a] = n
+
+    def tag(self, cx, cy, r):
+        """Номер дуги без привязки к отрезкам: для наклонных стенок."""
+        if not hasattr(self, "_tags"):
+            self._tags = {}
+        if (cx, cy, r) not in self._tags:
+            self._tags[cx, cy, r] = len(self.list)
+            self.list.append((cx, cy, r))
+        return self._tags[cx, cy, r]
 
     def knows(self, ring):
         return all(ab in self.of for ab in zip(ring, ring[1:]))
@@ -162,8 +229,8 @@ class Arcs:
         return MultiPolygon(out)
 
     @staticmethod
-    def _points(cx, cy, r, a0, da, first=None, last=None):
-        n = max(2, math.ceil(abs(da) / (2 * math.acos(max(0.5, 1 - 0.003 / r)))))
+    def _points(cx, cy, r, a0, da, first=None, last=None, n=None):
+        n = n or max(2, math.ceil(abs(da) / (2 * math.acos(max(0.5, 1 - 0.003 / r)))))
         pts = [key((cx + r * math.cos(a0 + da * i / n), cy + r * math.sin(a0 + da * i / n))) for i in range(n + 1)]
         return [first or pts[0], *pts[1:-1], last or pts[-1]]
 
@@ -267,7 +334,18 @@ class Arcs:
 
 
 # ---------- всё вместе ----------
-def floors(layers, progress=lambda k: None):
+@dataclass
+class Model:
+    floors: list
+    arcs: Arcs
+    tubes: list
+
+    def ring(self, t, h):
+        """Контур трубки на высоте h одним списком точек."""
+        return [p for q, _ in t.at(h, self.arcs) for p in q[:-1]]
+
+
+def outlines(layers, progress=lambda k: None):
     outs = []
     for i, lay in enumerate(layers):
         outs.append(outline(lay))
@@ -275,27 +353,142 @@ def floors(layers, progress=lambda k: None):
             progress(0.7 * i / len(layers))
     if len(outs) > 1 and alike(outs[0], outs[1], FOOT):
         outs[0] = outs[1]
-    arcs, result, below = Arcs(), [], MultiPolygon()
-    z = 0.0
-    for i, (lay, s) in enumerate(zip(layers, outs)):
-        if not i % 10:
-            progress(0.7 + 0.3 * i / len(layers))
-        if s.is_empty:                                               # пустой слой: на его месте ничего нет
-            z, below = lay.z, MultiPolygon()
-            continue
-        bottom = z if lay.z - z <= lay.height * 1.6 or not result else lay.z - lay.height
-        if bottom > z + 1e-6:
-            below = MultiPolygon()
-        if result and not below.is_empty and alike(s, below, SAME):
-            result[-1].z1 = lay.z
-        else:
-            shape = arcs.round(settle(arcs.circles(s), below, arcs))
-            if result and not below.is_empty and shape.equals(below):
-                result[-1].z1 = lay.z
-            else:
-                result.append(Floor(bottom, lay.z, shape))
-                below = shape
-        z = lay.z
-    if not result:
+    if all(s.is_empty for s in outs):
         raise CannotRestore("Наружные стенки есть, но ни одна не замкнута. Форму по ним не собрать.")
-    return result, arcs
+    return outs
+
+
+def floors(layers, outs, smooth=True, progress=lambda k: None) -> Model:
+    """Собираем трубки. Если две стенки задели друг друга, эти две собираем проще, остальные не трогаем."""
+    from .slope import polyholes, tracks
+    todo, plain = polyholes(tracks(layers, outs)), {}
+    for _ in range(4):
+        model, owner = _tubes(layers, todo, plain, smooth, progress)
+        bad = {owner[i] for i in _clash(model)}
+        if not {t for t in bad if plain.get(t, 0) < 2}:
+            break
+        for t in bad:
+            plain[t] = min(2, plain.get(t, 0) + 1)
+    return model
+
+
+def _clash(model):
+    """Номера трубок, чьи контуры на одной высоте пересеклись."""
+    out, rings = set(), {}
+    for f in model.floors:
+        for top in (False, True):
+            ids, ll = [], []
+            for r in f.rings:
+                p = r.near if top and r.near else r.points(top)
+                if len(set(p)) > 2:
+                    k = tuple(p)
+                    if k not in rings:
+                        rings[k] = shapely.LinearRing(p)
+                    ids.append(r.tube)
+                    ll.append(rings[k])
+            if len(ll) > 1:
+                a, b = shapely.STRtree(ll).query(ll, predicate="intersects")
+                out |= {ids[i] for i, j in zip(a, b) if i != j}
+    return out
+
+
+def _tubes(layers, todo, plain, smooth, progress):
+    from .slope import Tube, _apart
+    base = []                                                        # низ каждого слоя
+    for i, lay in enumerate(layers):
+        z = layers[i - 1].z if i else 0.0
+        base.append(z if lay.z - z <= lay.height * 1.6 or not i else round(lay.z - lay.height, 4))
+    tops = [lay.z for lay in layers]
+    arcs, tubes, under, owner = Arcs(), [], {}, []
+
+    def below(z):
+        """Линии всех контуров, что подходят к высоте z снизу."""
+        if z not in under:
+            got = [shapely.LineString([*(p for q, _ in t.at(z, arcs) for p in q[:-1]), t.at(z, arcs)[0][0][0]]) for t in tubes if t.z0 < z - 1e-6 and t.z1 > z - 1e-6]
+            under.clear()
+            under[z] = np.array(got, dtype=object)
+        return under[z]
+    for num, t in enumerate(todo):
+        if not num % 10:
+            progress(0.7 + 0.3 * num / len(todo))
+        n, i = len(t.rings), t.first
+        groups, slope = [], False
+        mid = t.rings[n // 2]
+        if n == 1 or max(t.moves, default=0) < 1e-9 or max(_apart(r, mid) for r in t.rings) <= SAME:
+            groups = [(0, n, mid)]
+        elif n >= 3 and smooth and not plain.get(num):
+            slope = True
+        else:
+            a = 0
+            for b in range(1, n + 1):
+                if b == n or _apart(t.rings[b], t.rings[a]) > SAME:
+                    groups.append((a, b, t.rings[a]))
+                    a = b
+        if slope:
+            tube = Tube(t, base[i], tops[i + n - 1], [(base[i + k] + tops[i + k]) / 2 for k in range(n)], [base[i + k] for k in range(n)])
+            tube.settle(below(base[i]), PULL)
+            tubes.append(tube)
+        for a, b, ring in groups:
+            z = base[i + a]
+            one = MultiPolygon([ring])
+            if plain.get(num, 0) < 2:
+                one = arcs.round(settle(arcs.circles(one), below(z), arcs))
+            tubes.append(Post(one.geoms[0].exterior, z, tops[i + b - 1], t.hole, arcs))
+        owner += [num] * (len(tubes) - len(owner))
+    _blunt([t for t in tubes if not isinstance(t, Post)], tubes, arcs)
+    return Model(_cut(tubes, arcs), arcs, tubes), owner
+
+
+def _blunt(slopes, tubes, arcs):
+    """Наклонную стенку тянем на полслоя дальше её последнего слоя. Если там она упирается в соседнюю, не тянем."""
+    ring = lambda t, z: shapely.LinearRing([p for q, _ in t.at(z, arcs) for p in q[:-1]])
+    for t in slopes:
+        if t.free:
+            continue
+        for top, z in ((False, t.z0), (True, t.z1)):
+            me = ring(t, z)
+            near = [u for u in tubes if u is not t and (u.z0 < z - 1e-6 and u.z1 > z - 1e-6 if top else u.z0 < z + 1e-6 and u.z1 > z + 1e-6)]
+            if not me.is_valid or me.is_ccw == t.hole or any(shapely.distance(me, ring(u, z)) < 0.05 for u in near):
+                t.blunt(top)
+
+
+def _cut(tubes, arcs):
+    """Трубки → этажи: на каждой высоте, где что-то начинается, кончается или меняет наклон, проходит плоскость."""
+    zz = sorted({round(z, 4) for t in tubes for z in ([t.z0, t.z1] if isinstance(t, Post) else t.knots)})
+    planes = [zz[0]]
+    for z in zz[1:]:
+        if z - planes[-1] > 1e-4:
+            planes.append(z)
+    for t in tubes:
+        if t.free:
+            t.knots = [min(planes, key=lambda p: abs(p - z)) for z in t.knots]
+    order = sorted(range(len(tubes)), key=lambda n: tubes[n].z0)
+    out = []
+    for z0, z1 in zip(planes, planes[1:]):
+        rings = []
+        for n in order:
+            t = tubes[n]
+            if t.z0 > z0 + 1e-6:
+                break
+            if t.z1 < z1 - 1e-6:
+                continue
+            if t.free:
+                from .slope import strip
+                knots = t.knots
+                start = max(z for z in knots if z <= z0 + 1e-6)
+                a, b = t.at(z0, arcs)[0][0], t.at(z1, arcs)[0][0]
+                if start < z0 - 1e-6:
+                    rings.append(Ring([Edge(a, b)], t.hole, tube=n, ghost=True))
+                    continue
+                end = min(z for z in knots if z > z0 + 1e-6)
+                near, b = b[:-1], t.at(end, arcs)[0][0]
+                rings.append(Ring([Edge(a, b)], t.hole, strip(np.array(a[:-1]), np.array(b[:-1])), n, end, near))
+                continue
+            lo, hi = t.at(z0, arcs), t.at(z1, arcs)
+            if isinstance(t, Post):
+                rings.append(Ring([Edge(p, p, g, g) for p, g in lo], t.hole, tube=n))
+            else:
+                part = t.piece((z0 + z1) / 2)
+                rings.append(Ring([Edge(p, q, g, h, (n, part, k)) for k, ((p, g), (q, h)) in enumerate(zip(lo, hi))], t.hole, tube=n))
+        out.append(Floor(z0, z1, rings))
+    return out
